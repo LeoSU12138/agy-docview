@@ -5,7 +5,7 @@ description: Open and preview local images (.svg, .png, .jpg, .jpeg, .webp, .gif
 
 # Doc & Image Viewer (`doc-viewer`)
 
-This plugin is registered as Antigravity's default file viewer (`file` entrypoint) for the 16 image, PDF, and Office formats (`.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif`, `.pdf`, `.docx`, `.xlsx`, `.csv`, `.tsv`, `.pptx`), while keeping `FILE_VIEWER_EXTS` decoupled from `SUPPORTED_EXTS` so Antigravity's built-in Markdown/HTML source editors are not hijacked. Inside the viewer (and via `open_document`), all 22 formats are supported including `.md`, `.markdown`, `.html`, `.htm`, `.mmd`, and `.mermaid`.
+This plugin is registered as Antigravity's default file viewer (`file` entrypoint) across all 22 supported formats: images (`.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif`), PDF (`.pdf`), Office/tabular documents (`.docx`, `.xlsx`, `.csv`, `.tsv`, `.pptx`), Markdown (`.md`, `.markdown`), HTML (`.html`, `.htm`), and Mermaid (`.mmd`, `.mermaid`).
 
 When the user asks you to open, inspect, browse, or preview a local image or supported document inside Antigravity:
 

@@ -17,7 +17,7 @@ Preview local images, PDFs, and Office documents offline through a **single unif
 - **Offline Markdown, HTML & Mermaid Preview (New in v1.5.0)**: Bundles MIT-licensed `marked.min.js` and `mermaid.min.js` locally with zero outbound requests. Markdown renders GFM and fenced Mermaid blocks through a strict DOM allowlist; HTML renders inside a strict CSP sandboxed `<iframe sandbox="allow-scripts">` (no `allow-same-origin`); `.mmd`/`.mermaid` render to zoomable SVG with automatic source fallback on syntax errors or missing library.
 - **Cross-Platform Python Bootstrap**: `launcher.mjs` and `python_runtime.mjs` auto-detect Python 3.10+ across Windows, macOS, and Linux. If any dependency is missing, an isolated venv is bootstrapped at `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` with `pip` output redirected to `stderr` so MCP `stdout` stays clean.
 - **Four Official Entrypoints**:
-  1. **Default File Viewer (`file` entrypoint)**: `FILE_VIEWER_EXTS` is decoupled from `SUPPORTED_EXTS` so Antigravity's built-in Markdown/HTML source editors are never hijacked—clicking the original 16 image/PDF/Office formats opens them in this viewer tab (inline `antigravity-file://` reads up to 10 MB; larger files attempt local path resolution).
+  1. **Default File Viewer (`file` entrypoint)**: Registers all 22 supported formats (images, SVG, PDF, Word, Excel/CSV/TSV, PPT, Markdown, HTML, and Mermaid) so clicking them in chat opens this viewer by default (inline `antigravity-file://` reads up to 10 MB; larger files attempt local path resolution).
   2. **Left-Sidebar Global View (`global` entrypoint)**: Open **`Plugins`** → **`Doc & Image Viewer`** from the sidebar to browse any conversation or toggle to **Workspace** mode across all 22 supported formats.
   3. **Conversation Side Pane (Sidecar `AUX_PANE`)**: Open **`Doc & Image Viewer`** from `Overview -> Plugins >` or Side Pane **`+`**. Pin the tab and toggle it anytime with **`◫`** (`Ctrl+Shift+B`).
   4. **Inline Chat Preview & Sync**: Calling `open_document` renders an inline preview card and syncs the selected file and page to open panels.
@@ -37,7 +37,7 @@ Preview local images, PDFs, and Office documents offline through a **single unif
 | **HTML** | `.html`, `.htm` | Sandboxed `<iframe sandbox="allow-scripts">` (no `allow-same-origin`) + strict offline CSP `srcdoc`, preview/source/copy and light/dark backdrop |
 | **Mermaid** | `.mmd`, `.mermaid` | Offline `mermaid` SVG rendering with zoom and checker/light/dark backdrop, source/copy toggle, and automatic source fallback on errors or missing bundle |
 
-> Default click-to-open registration (`FILE_VIEWER_EXTS`) covers only the 16 image/PDF/Office formats. `.md`/`.markdown`/`.html`/`.htm`/`.mmd`/`.mermaid` open inside the viewer list or via `open_document` without replacing Antigravity's built-in editors.
+> All 22 supported formats are registered in `FILE_VIEWER_EXTS` for default click-to-open preview in chat, with one-click source view/copy and OS default app launch whenever needed.
 
 ## Bundled Offline Frontend Dependencies (`vendor/`)
 

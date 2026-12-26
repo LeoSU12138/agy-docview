@@ -130,8 +130,8 @@ GLOBAL_META: dict[str, Any] = {
         ]
     },
 }
-# Keep default file-viewer entrypoint decoupled so built-in Markdown/HTML editors are not hijacked.
-FILE_VIEWER_EXTS = sorted(OFFICE_DOC_EXTS | IMAGE_EXTS)
+# Register all 22 supported formats as default file-viewer entrypoints.
+FILE_VIEWER_EXTS = sorted(SUPPORTED_EXTS)
 FILE_META: dict[str, Any] = {
     "ui": {"resourceUri": APP_URI},
     "com.google.antigravity/ui": {
@@ -2166,7 +2166,7 @@ def app_load_doc(
 @mcp.tool(
     name="view_file",
     title="Doc & Image Viewer",
-    description="Default file viewer entrypoint for supported images, PDFs, and Office documents.",
+    description="Default file viewer entrypoint for all 22 supported image, PDF, Office, Markdown, HTML, and Mermaid formats.",
     meta=FILE_META,
 )
 def view_file(file: dict[str, Any] | None = None) -> types.CallToolResult:

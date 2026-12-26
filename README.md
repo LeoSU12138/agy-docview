@@ -17,7 +17,7 @@
 - **离线 Markdown / HTML / Mermaid 预览（v1.5.0 新增）**：内置 MIT 协议纯本地 `marked.min.js` 与 `mermaid.min.js`，零外网请求；Markdown 支持 GFM 与内嵌 Mermaid 代码块（经严格 DOM 白名单清洗），HTML 运行在无 `allow-same-origin` 的严格 CSP 沙箱 `iframe` 中，`.mmd`/`.mermaid` 支持离线 SVG 缩放/底色切换并在语法异常或缺少库时自动回退源码视图。
 - **跨平台自动环境引导**：通过 `launcher.mjs` 与 `python_runtime.mjs` 自动探测本机 Python 3.10+；若缺少依赖，会在 `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` 自动创建隔离虚拟环境并安装 `requirements.txt`（不污染全局 Python，不污染 MCP `stdout`）。
 - **四重官方入口**：
-  1. **默认文件查看器（`file` 入口）**：为保持与 Antigravity 自带 Markdown/HTML 源码编辑器兼容，`FILE_VIEWER_EXTS` 与 `SUPPORTED_EXTS` 解耦——默认接管原有的 16 种图片、PDF 与 Office 格式，不抢占 `.md`/`.html` 源码编辑体验（单文件 `antigravity-file://` 直读上限 10 MB，超限时自动匹配本地路径打开）。
+  1. **默认文件查看器（`file` 入口）**：默认接管全部 22 种受支持格式（图片、SVG、PDF、Word、Excel/CSV/TSV、PPT、Markdown、HTML 与 Mermaid），在对话或文件栏中点击即可直接用本预览器渲染打开（单文件 `antigravity-file://` 直读上限 10 MB，超限时自动匹配本地路径打开）。
   2. **左侧栏独立全屏视图（`global` 入口）**：在左侧栏 **`Plugins`** → **`Doc & Image Viewer`** 打开，可下拉切换任意对话或切换至 **Workspace（整个项目）**，浏览全部 22 种受支持格式。
   3. **对话右侧辅助面板（Sidecar `AUX_PANE`）**：在任意对话的 `Overview -> Plugins >` 或 Side Pane **`+`** 中打开 **`Doc & Image Viewer`**，右键标签页选择 **Pin Tab** 即可配合窗口右上角 **`◫`**（`Ctrl+Shift+B`）随时展开/收起。
   4. **对话内唤起与实时同步**：助手调用 `open_document` 可在对话内渲染预览卡片，并自动将文件与页码同步到已打开的面板。
@@ -37,7 +37,7 @@
 | **HTML** | `.html`, `.htm` | 沙箱 `<iframe sandbox="allow-scripts">`（无 `allow-same-origin`）+ 严格离线 CSP `srcdoc`，支持预览/源码/复制及浅色/深色背景切换 |
 | **Mermaid** | `.mmd`, `.mermaid` | 纯本地 `mermaid` 渲染为 SVG（支持缩放与棋盘/纯白/深色底切换），带源码/复制切换；缺失库或语法报错时自动友好提示并回退源码 |
 
-> 默认点击接管（`FILE_VIEWER_EXTS`）仅注册 16 种图片、PDF 与 Office 格式；`.md`/`.markdown`/`.html`/`.htm`/`.mmd`/`.mermaid` 可在预览器列表或通过 `open_document` 打开，避免抢占 Antigravity 自带编辑器。
+> 全部 22 种格式均已注册到默认文件查看入口（`FILE_VIEWER_EXTS`），在对话中点击对应文件链接即可默认使用 `Doc & Image Viewer` 打开，并可随时切换「源码 / 复制」或调用系统默认软件打开。
 
 ## 内置离线前端依赖（`vendor/`）
 
