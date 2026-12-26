@@ -1,13 +1,24 @@
-/* Doc & Image Viewer UI (v1.4.0) — Bilingual (Auto / zh-CN / en) */
+/* Doc & Image Viewer UI (v1.5.0) — Bilingual (Auto / zh-CN / en) */
 const IMAGE_EXTS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tif"]);
 const OFFICE_EXTS = new Set(["docx", "xlsx", "csv", "tsv", "pptx"]);
+const MARKDOWN_EXTS = new Set(["md", "markdown"]);
+const HTML_EXTS = new Set(["html", "htm"]);
+const MERMAID_EXTS = new Set(["mmd", "mermaid"]);
+const MARKUP_EXTS = new Set(["md", "markdown", "html", "htm", "mmd", "mermaid"]);
 const SAFE_DATA_IMG_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/;
+const SAFE_ALIGN_RE = /^(left|center|right|justify)$/i;
 const DOCX_ALLOWED_TAGS = new Set([
   "h1", "h2", "h3", "h4", "h5", "h6", "p", "br", "hr",
   "ul", "ol", "li", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
   "strong", "b", "em", "i", "u", "s", "del", "code", "pre", "blockquote",
   "sub", "sup", "span", "div", "img", "a", "figure", "figcaption",
 ]);
+const MD_ALLOWED_TAGS = new Set([
+  ...DOCX_ALLOWED_TAGS,
+  "input",
+]);
+const SVG_FORBIDDEN_TAGS = new Set(["script", "iframe", "object", "embed", "form", "audio", "video"]);
+const HTML_OFFLINE_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
 const FAST_IMG_MIME = {
   svg: "image/svg+xml",
   png: "image/png",
@@ -58,12 +69,13 @@ const I18N = {
     catImage: "图片",
     catPdf: "PDF",
     catOffice: "Office",
+    catMarkup: "MD/HTML",
     roleOutput: "产物",
     roleUpload: "上传",
     rolePreview: "预览",
     roleRead: "读取",
     roleMention: "提及",
-    emptyListChat: "当前对话暂无匹配的图片、PDF 或 Office 文件",
+    emptyListChat: "当前对话暂无匹配的文档或图片",
     emptyListWorkspace: "当前筛选下没有匹配的文件",
     loading: "加载中…",
     attachToChat: "📎 附加到对话",
@@ -72,10 +84,37 @@ const I18N = {
     svgRendered: "🖼 渲染图像",
     svgSource: "</> SVG 源码",
     copySource: "复制源码",
+    copyPageTsv: "📋 复制本页",
+    tsvCopied: "已复制当前页表格（TSV）",
+    sourceCopied: "已复制源码",
     svgCopied: "已复制 SVG 源码",
     svgCopyFailed: "剪贴板复制失败",
     svgTruncatedWarn: "SVG 源码较长，已截断前 200,000 字符展示。",
     svgEmpty: "(未读取到 SVG 源码)",
+    textTruncatedWarn: "文本内容较长，已截断超出部分，可点击右上角「系统打开」查看完整内容。",
+    lineCountTag: (n) => `${n} 行`,
+    mdRich: "排版视图",
+    mdSource: "</> 源码",
+    mdEmpty: "(Markdown 内容为空)",
+    mdExtImgBlocked: (alt) => `[已离线阻止外部图片${alt ? `: ${alt}` : ""}]`,
+    htmlPreview: "预览",
+    htmlSource: "</> 源码",
+    htmlEmpty: "(HTML 内容为空)",
+    mmdDiagram: "渲染图表",
+    mmdSource: "</> 源码",
+    mmdEmpty: "(Mermaid 内容为空)",
+    mmdRendering: "正在离线渲染 Mermaid 图表…",
+    mmdMissingLib: "未加载本地 mermaid.min.js 渲染库，已自动回退显示源码。",
+    mmdSyntaxError: (msg) => `Mermaid 语法解析失败，已自动回退显示源码：${msg}`,
+    sheetSearchPlaceholder: "搜索整个工作表…",
+    sheetClearBtn: "清空",
+    sheetColFilterToggle: (n) => (n > 0 ? `列筛选 (${n})` : "列筛选"),
+    sheetColFilterPlaceholder: (col) => `筛选 ${col} 列…`,
+    sheetClearAllFilters: "清空筛选",
+    sheetMatched: (hit, total) => `匹配 ${hit} / ${total} 行`,
+    sheetNoMatch: (total) => `未找到匹配行（共 ${total} 行）`,
+    sheetScanTruncated: "提示：工作表超过 200,000 行上限，仅检索前 200,000 行。",
+    sheetEmpty: "当前工作表没有数据",
     fitWindow: "适应窗口",
     zoomOutTitle: "缩小",
     zoomInTitle: "放大",
@@ -105,7 +144,6 @@ const I18N = {
     docxEmpty: "(文档内容为空)",
     sheetRows: (start, end, total) => `第 ${start}-${end} / ${total} 行`,
     sheetZeroRows: "0 行",
-    sheetEmpty: "当前工作表没有数据",
     prevSlide: "上一张",
     nextSlide: "下一张",
     pptSingle: "逐页",
@@ -116,7 +154,7 @@ const I18N = {
     emptyTitleChat: "当前对话暂无图片、PDF 或 Office 文件",
     emptyTitleWorkspace: "请从左侧选择要预览的文件",
     emptyDescChat: "在对话中生成、上传或查看过的文件会自动出现在左侧列表中。",
-    emptyDescWorkspace: "支持 .svg / .png / .jpg / .webp / .gif / .bmp / .ico / .tiff / .pdf / .docx / .xlsx / .csv / .tsv / .pptx",
+    emptyDescWorkspace: "支持图片（.svg/.png/.jpg/.webp/.gif/.bmp/.ico/.tiff）、PDF、Word、Excel/CSV/TSV、PPT、Markdown（.md/.markdown）、HTML（.html/.htm）与 Mermaid（.mmd/.mermaid）",
     viewWorkspaceBtn: "查看整个项目文件",
     splitterTitle: "拖拽调节左右宽度（双击恢复默认宽度）",
     splitterReset: "已恢复默认侧栏宽度 (268px)",
@@ -153,7 +191,9 @@ const I18N = {
     ctxPreviewPrefix: (path) => `当前预览文件：${path}`,
     ctxPdfSuffix: (p, total) => `（第 ${p}/${total} 页）`,
     ctxSheetSuffix: (sheet) => `（工作表 ${sheet}）`,
+    ctxSheetFilterSuffix: (q) => `（筛选: ${q}）`,
     ctxPptSuffix: (p, total) => `（第 ${p}/${total} 页）`,
+    ctxLineSuffix: (n) => `（共 ${n} 行）`,
   },
   en: {
     appTitle: "Doc & Image Viewer",
@@ -183,12 +223,13 @@ const I18N = {
     catImage: "Images",
     catPdf: "PDF",
     catOffice: "Office",
+    catMarkup: "MD/HTML",
     roleOutput: "Output",
     roleUpload: "Upload",
     rolePreview: "Preview",
     roleRead: "Read",
     roleMention: "Mention",
-    emptyListChat: "No matching image, PDF, or Office files in this chat",
+    emptyListChat: "No matching documents or images in this chat",
     emptyListWorkspace: "No matching files for current filter",
     loading: "Loading…",
     attachToChat: "📎 Attach to Chat",
@@ -197,10 +238,37 @@ const I18N = {
     svgRendered: "🖼 Rendered",
     svgSource: "</> SVG Source",
     copySource: "Copy Source",
+    copyPageTsv: "📋 Copy Page",
+    tsvCopied: "Copied current page as TSV",
+    sourceCopied: "Source copied",
     svgCopied: "SVG source copied",
     svgCopyFailed: "Failed to copy to clipboard",
     svgTruncatedWarn: "SVG source is large; showing first 200,000 characters.",
     svgEmpty: "(No SVG source available)",
+    textTruncatedWarn: "File is large and has been truncated. Click \"Open in OS\" to view the full file.",
+    lineCountTag: (n) => `${n} line${n === 1 ? "" : "s"}`,
+    mdRich: "Rich View",
+    mdSource: "</> Source",
+    mdEmpty: "(Empty Markdown file)",
+    mdExtImgBlocked: (alt) => `[External image blocked offline${alt ? `: ${alt}` : ""}]`,
+    htmlPreview: "Preview",
+    htmlSource: "</> Source",
+    htmlEmpty: "(Empty HTML file)",
+    mmdDiagram: "Diagram",
+    mmdSource: "</> Source",
+    mmdEmpty: "(Empty Mermaid file)",
+    mmdRendering: "Rendering Mermaid diagram offline…",
+    mmdMissingLib: "Local mermaid.min.js bundle is unavailable. Showing source fallback.",
+    mmdSyntaxError: (msg) => `Mermaid syntax error. Showing source fallback: ${msg}`,
+    sheetSearchPlaceholder: "Search entire sheet…",
+    sheetClearBtn: "Clear",
+    sheetColFilterToggle: (n) => (n > 0 ? `Col Filter (${n})` : "Col Filter"),
+    sheetColFilterPlaceholder: (col) => `Filter ${col}…`,
+    sheetClearAllFilters: "Clear Filters",
+    sheetMatched: (hit, total) => `Matched ${hit} / ${total} rows`,
+    sheetNoMatch: (total) => `No matching rows found (out of ${total} rows)`,
+    sheetScanTruncated: "Note: sheet exceeds 200,000 rows; only the first 200,000 rows are scanned.",
+    sheetEmpty: "This sheet is empty",
     fitWindow: "Fit Window",
     zoomOutTitle: "Zoom Out",
     zoomInTitle: "Zoom In",
@@ -230,7 +298,6 @@ const I18N = {
     docxEmpty: "(Empty document)",
     sheetRows: (start, end, total) => `Rows ${start}–${end} of ${total}`,
     sheetZeroRows: "0 rows",
-    sheetEmpty: "This sheet is empty",
     prevSlide: "Prev",
     nextSlide: "Next",
     pptSingle: "Single",
@@ -241,7 +308,7 @@ const I18N = {
     emptyTitleChat: "No image, PDF, or Office files in this chat",
     emptyTitleWorkspace: "Select a file from the left sidebar to preview",
     emptyDescChat: "Files generated, uploaded, or viewed in this conversation appear here automatically.",
-    emptyDescWorkspace: "Supports .svg / .png / .jpg / .webp / .gif / .bmp / .ico / .tiff / .pdf / .docx / .xlsx / .csv / .tsv / .pptx",
+    emptyDescWorkspace: "Supports images (.svg/.png/.jpg/.webp/.gif/.bmp/.ico/.tiff), PDF, Word, Excel/CSV/TSV, PPT, Markdown (.md/.markdown), HTML (.html/.htm), and Mermaid (.mmd/.mermaid)",
     viewWorkspaceBtn: "Browse Workspace Files",
     splitterTitle: "Drag to resize panels (double-click to reset)",
     splitterReset: "Sidebar width reset to default (268px)",
@@ -278,12 +345,14 @@ const I18N = {
     ctxPreviewPrefix: (path) => `Currently previewing: ${path}`,
     ctxPdfSuffix: (p, total) => ` (page ${p}/${total})`,
     ctxSheetSuffix: (sheet) => ` (sheet ${sheet})`,
+    ctxSheetFilterSuffix: (q) => ` (filter: ${q})`,
     ctxPptSuffix: (p, total) => ` (slide ${p}/${total})`,
+    ctxLineSuffix: (n) => ` (${n} lines)`,
   },
 };
 
 const ue = typeof window < "u" && window.sidecar && typeof window.sidecar.fetch == "function" ? window.sidecar : null;
-const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.4.0" }, {});
+const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.5.0" }, {});
 
 const m = {
   isSidecar: !!ue,
@@ -318,6 +387,17 @@ const m = {
   imgZoom: "fit",
   imgBg: "checker",
   imgNaturalSize: { w: 0, h: 0 },
+  sheetQuery: "",
+  sheetColFilters: {},
+  sheetFilterOpen: false,
+  sheetReqSeq: 0,
+  mdMode: "rich",
+  htmlMode: "preview",
+  htmlBg: "light",
+  mmdMode: "preview",
+  mmdZoom: "fit",
+  mmdBg: "light",
+  mmdRenderSeq: 0,
   canAttachContext: false,
   lastTranscriptMtime: 0,
   lastUploadMtime: 0,
@@ -327,6 +407,177 @@ const m = {
 
 let resolveConnectReady = null;
 const connectReady = new Promise((res) => { resolveConnectReady = res; });
+let sheetDebounceTimer = null;
+
+function activeColFiltersObj() {
+  const out = {};
+  for (const [k, v] of Object.entries(m.sheetColFilters || {})) {
+    const val = String(v || "").trim();
+    if (val) out[String(k)] = val;
+  }
+  return out;
+}
+
+function hasAnySheetFilter() {
+  return !!String(m.sheetQuery || "").trim() || Object.keys(activeColFiltersObj()).length > 0;
+}
+
+function resetSheetFilters() {
+  if (sheetDebounceTimer) {
+    clearTimeout(sheetDebounceTimer);
+    sheetDebounceTimer = null;
+  }
+  m.sheetQuery = "";
+  m.sheetColFilters = {};
+  m.sheetFilterOpen = false;
+}
+
+function resetDocViewModes() {
+  m.pptxSlideIdx = 0;
+  m.pdfBatchPages = [];
+  m.imgView = "preview";
+  m.mdMode = "rich";
+  m.htmlMode = "preview";
+  m.mmdMode = "preview";
+  m.mmdZoom = "fit";
+  m.mmdRenderSeq += 1;
+}
+
+function scheduleSheetReload() {
+  if (sheetDebounceTimer) clearTimeout(sheetDebounceTimer);
+  sheetDebounceTimer = setTimeout(() => {
+    sheetDebounceTimer = null;
+    reloadCurrentDoc({
+      sheet: m.doc?.activeSheet || "",
+      row_offset: 0,
+      query: m.sheetQuery,
+      column_filters: activeColFiltersObj(),
+      preserveFilters: true,
+    });
+  }, 260);
+}
+
+function flushSheetReload() {
+  if (sheetDebounceTimer) {
+    clearTimeout(sheetDebounceTimer);
+    sheetDebounceTimer = null;
+  }
+  reloadCurrentDoc({
+    sheet: m.doc?.activeSheet || "",
+    row_offset: 0,
+    query: m.sheetQuery,
+    column_filters: activeColFiltersObj(),
+    preserveFilters: true,
+  });
+}
+
+function clearAllSheetFiltersAndReload() {
+  if (sheetDebounceTimer) {
+    clearTimeout(sheetDebounceTimer);
+    sheetDebounceTimer = null;
+  }
+  m.sheetQuery = "";
+  m.sheetColFilters = {};
+  reloadCurrentDoc({
+    sheet: m.doc?.activeSheet || "",
+    row_offset: 0,
+    query: "",
+    column_filters: {},
+    preserveFilters: true,
+  });
+}
+
+function captureFocusState() {
+  const act = document.activeElement;
+  if (!act || !act.dataset || !act.dataset.dvFocusKey) return null;
+  return {
+    key: act.dataset.dvFocusKey,
+    start: typeof act.selectionStart == "number" ? act.selectionStart : null,
+    end: typeof act.selectionEnd == "number" ? act.selectionEnd : null,
+  };
+}
+
+function restoreFocusState(info) {
+  if (!info || !info.key) return;
+  const nodes = document.querySelectorAll("[data-dv-focus-key]");
+  for (const node of nodes) {
+    if (node.dataset.dvFocusKey === info.key) {
+      node.focus();
+      if (info.start !== null && typeof node.setSelectionRange == "function") {
+        try { node.setSelectionRange(info.start, info.end ?? info.start); } catch {}
+      }
+      break;
+    }
+  }
+}
+
+function sheetColLetter(idx) {
+  let n = idx + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function appendHighlightedText(parent, text, needles) {
+  const str = String(text ?? "");
+  const cleanNeedles = (needles || []).map((x) => String(x || "").trim()).filter(Boolean);
+  if (!str || !cleanNeedles.length) {
+    parent.append(document.createTextNode(str));
+    return;
+  }
+  const low = str.toLowerCase();
+  const ranges = [];
+  for (const nd of cleanNeedles) {
+    const nLow = nd.toLowerCase();
+    let pos = 0;
+    while (pos < low.length) {
+      const hit = low.indexOf(nLow, pos);
+      if (hit < 0) break;
+      ranges.push([hit, hit + nLow.length]);
+      pos = hit + Math.max(1, nLow.length);
+    }
+  }
+  if (!ranges.length) {
+    parent.append(document.createTextNode(str));
+    return;
+  }
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const [s, e] of ranges) {
+    if (!merged.length || s > merged[merged.length - 1][1]) merged.push([s, e]);
+    else if (e > merged[merged.length - 1][1]) merged[merged.length - 1][1] = e;
+  }
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    if (s > cursor) parent.append(document.createTextNode(str.slice(cursor, s)));
+    parent.append(el("mark", { className: "dv-hl", textContent: str.slice(s, e) }));
+    cursor = e;
+  }
+  if (cursor < str.length) parent.append(document.createTextNode(str.slice(cursor)));
+}
+
+function renderSheetMatchCount(doc) {
+  const tr = T();
+  const total = Number(doc.totalRows) || 0;
+  const filtered = typeof doc.filteredRows == "number" ? doc.filteredRows : total;
+  const isFiltered = !!(String(doc.activeQuery || "").trim() || Object.keys(doc.activeColumnFilters || {}).length > 0 || hasAnySheetFilter());
+  if (!isFiltered) return null;
+  return el("span", {
+    className: `dv-sheet-match-pill${filtered === 0 ? " zero" : ""}`,
+    textContent: tr.sheetMatched(filtered, total),
+  });
+}
+
+function copyTextWithStatus(text, okMsg) {
+  if (!text && text !== "") return;
+  navigator.clipboard.writeText(text)
+    .then(() => setStatus(okMsg))
+    .catch(() => setStatus(T().svgCopyFailed, true));
+}
 
 function normalizeLangPref(raw) {
   const s = String(raw || "").trim().toLowerCase();
@@ -444,6 +695,8 @@ async function uploadAndLoadBlob(e, t, n, o = {}) {
     zoom: o.zoom || pdfZoomNum(),
     sheet: o.sheet || "",
     row_offset: o.row_offset || 0,
+    query: o.query !== void 0 ? o.query : "",
+    column_filters: o.column_filters || null,
   };
   if (n.length <= r) {
     return await callTool("app_load_blob", { blob_key: e, name: t, blob_b64: n, ...s });
@@ -467,9 +720,17 @@ async function uploadAndLoadBlob(e, t, n, o = {}) {
 
 async function loadBlobOpts(e, t = {}) {
   if (!e) return;
+  const sameBlob = m.doc?.blobKey === e;
+  if (!sameBlob || (!t.preserveFilters && t.sheet !== void 0 && t.sheet !== m.doc?.activeSheet)) {
+    resetSheetFilters();
+  }
+  const reqSeq = ++m.sheetReqSeq;
+  const q = t.query !== void 0 ? t.query : (sameBlob ? m.sheetQuery : "");
+  const cf = t.column_filters !== void 0 ? t.column_filters : (sameBlob ? activeColFiltersObj() : {});
   m.loading = true;
   setStatus(T().statusReadingDoc);
   renderToolbar();
+  const focusInfo = captureFocusState();
   let n = await callTool("app_load_blob", {
     blob_key: e,
     name: m.doc?.name || "",
@@ -477,26 +738,34 @@ async function loadBlobOpts(e, t = {}) {
     zoom: t.zoom || pdfZoomNum(),
     sheet: t.sheet || "",
     row_offset: t.row_offset || 0,
+    query: q,
+    column_filters: cf,
   });
+  if (reqSeq !== m.sheetReqSeq) return;
   if (n?.cacheMiss && m.blobMap.has(e)) {
     const o = m.blobMap.get(e);
-    n = await uploadAndLoadBlob(e, o.name, o.b64, t);
+    n = await uploadAndLoadBlob(e, o.name, o.b64, { ...t, query: q, column_filters: cf });
+    if (reqSeq !== m.sheetReqSeq) return;
   }
   m.loading = false;
   if (!n || n.ok === false || !n.document) {
     setStatus(n?.error || T().statusReadFailed, true);
     renderAll();
+    restoreFocusState(focusInfo);
     return;
   }
   m.doc = n.document;
-  m.pptxSlideIdx = 0;
-  m.pdfBatchPages = [];
-  m.imgView = "preview";
+  if (!sameBlob) resetDocViewModes();
+  else {
+    m.pdfBatchPages = [];
+    m.mmdRenderSeq += 1;
+  }
   m.imgNaturalSize = { w: Number(m.doc.width) || 0, h: Number(m.doc.height) || 0 };
   if (m.doc.kind === "pdf" && m.pdfMode === "batch") m.pdfMode = "single";
   setStatus(T().statusOpened(m.doc.name));
   syncTabTitle();
   renderAll();
+  restoreFocusState(focusInfo);
 }
 
 function reloadCurrentDoc(e = {}) {
@@ -515,6 +784,8 @@ async function openFileEntry(e) {
   m.isFileViewer = true;
   m.sidebarOpen = false;
   m.loading = true;
+  resetSheetFilters();
+  resetDocViewModes();
   setStatus(T().statusOpeningFile(n));
   renderAll();
   await connectReady;
@@ -570,9 +841,7 @@ async function openFileEntry(e) {
         return;
       }
       m.doc = i.document;
-      m.pptxSlideIdx = 0;
-      m.pdfBatchPages = [];
-      m.imgView = "preview";
+      resetDocViewModes();
       m.imgNaturalSize = { w: Number(m.doc.width) || 0, h: Number(m.doc.height) || 0 };
       setStatus(T().statusOpened(m.doc.name));
       syncTabTitle();
@@ -653,6 +922,9 @@ function extBadgeClass(e) {
   if (t === "xlsx" || t === "csv" || t === "tsv") return "dv-badge dv-badge-xlsx";
   if (t === "pptx") return "dv-badge dv-badge-pptx";
   if (t === "svg") return "dv-badge dv-badge-svg";
+  if (MARKDOWN_EXTS.has(t)) return "dv-badge dv-badge-md";
+  if (HTML_EXTS.has(t)) return "dv-badge dv-badge-html";
+  if (MERMAID_EXTS.has(t)) return "dv-badge dv-badge-mmd";
   return "dv-badge dv-badge-img";
 }
 
@@ -714,6 +986,248 @@ function sanitizeDocxHtml(e) {
   return t;
 }
 
+function sanitizeMarkdownHtml(rawHtml) {
+  const frag = document.createDocumentFragment();
+  const mermaidBlocks = [];
+  if (!rawHtml) return { fragment: frag, mermaidBlocks };
+  const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
+  const tr = T();
+
+  function walk(node) {
+    if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || "");
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const tag = node.tagName.toLowerCase();
+    if (["script", "style", "iframe", "object", "embed", "form", "svg", "math", "link", "meta"].includes(tag)) {
+      return null;
+    }
+    if (tag === "pre") {
+      const codeEl = node.querySelector(":scope > code");
+      const cls = String(codeEl?.getAttribute("class") || "");
+      if (codeEl && /\blanguage-mermaid\b/i.test(cls)) {
+        const idx = mermaidBlocks.length;
+        const code = codeEl.textContent || "";
+        mermaidBlocks.push({ idx, code });
+        return el("div", {
+          className: "dv-md-mermaid-card",
+          "data-dv-mmd-idx": String(idx),
+        }, [
+          el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
+        ]);
+      }
+    }
+    if (!MD_ALLOWED_TAGS.has(tag)) {
+      const out = document.createDocumentFragment();
+      for (const ch of node.childNodes) {
+        const mapped = walk(ch);
+        if (mapped) out.append(mapped);
+      }
+      return out;
+    }
+    if (tag === "input") {
+      const type = String(node.getAttribute("type") || "").toLowerCase();
+      if (type !== "checkbox") return null;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.disabled = true;
+      if (node.hasAttribute("checked")) cb.checked = true;
+      return cb;
+    }
+    const out = document.createElement(tag);
+    if (tag === "code") {
+      const cls = String(node.getAttribute("class") || "");
+      const mLang = cls.match(/\blanguage-([A-Za-z0-9_+-]+)\b/);
+      if (mLang) out.className = `language-${mLang[1]}`;
+    }
+    if (tag === "li") {
+      const firstEl = node.firstElementChild;
+      if (firstEl && firstEl.tagName.toLowerCase() === "input" && String(firstEl.getAttribute("type") || "").toLowerCase() === "checkbox") {
+        out.className = "dv-task-item";
+      }
+    }
+    if (tag === "img") {
+      const src = String(node.getAttribute("src") || "").trim();
+      const alt = String(node.getAttribute("alt") || "").trim();
+      if (SAFE_DATA_IMG_RE.test(src)) {
+        out.setAttribute("src", src);
+        if (alt) out.setAttribute("alt", alt);
+        return out;
+      }
+      return el("span", { className: "dv-md-ext-img", textContent: tr.mdExtImgBlocked(alt) });
+    }
+    if (tag === "td" || tag === "th") {
+      const cs = node.getAttribute("colspan");
+      const rs = node.getAttribute("rowspan");
+      if (cs && /^\d+$/.test(cs)) out.setAttribute("colspan", cs);
+      if (rs && /^\d+$/.test(rs)) out.setAttribute("rowspan", rs);
+      const align = String(node.getAttribute("align") || "").trim();
+      if (SAFE_ALIGN_RE.test(align)) out.style.textAlign = align.toLowerCase();
+      else {
+        const stAlign = String(node.style?.textAlign || "").trim();
+        if (SAFE_ALIGN_RE.test(stAlign)) out.style.textAlign = stAlign.toLowerCase();
+      }
+    }
+    if (tag === "a") {
+      const href = String(node.getAttribute("href") || "").trim();
+      if (/^(https?:\/\/|mailto:)/i.test(href)) {
+        out.setAttribute("href", href);
+        out.setAttribute("target", "_blank");
+        out.setAttribute("rel", "noopener noreferrer");
+      } else if (href.startsWith("#")) {
+        out.setAttribute("href", href);
+      }
+    }
+    for (const ch of node.childNodes) {
+      const mapped = walk(ch);
+      if (mapped) out.append(mapped);
+    }
+    return out;
+  }
+
+  for (const ch of parsed.body.childNodes) {
+    const mapped = walk(ch);
+    if (mapped) frag.append(mapped);
+  }
+  return { fragment: frag, mermaidBlocks };
+}
+
+function escapeHtmlLite(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function parseMarkdownOffline(src) {
+  const input = String(src || "");
+  if (typeof window < "u" && window.marked && typeof window.marked.parse == "function") {
+    return window.marked.parse(input, { gfm: true, breaks: false });
+  }
+  // Minimal pure-JS fallback when marked.min.js is absent.
+  const lines = input.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let inCode = false;
+  let codeLang = "";
+  let codeBuf = [];
+  for (const line of lines) {
+    const fence = line.match(/^```([A-Za-z0-9_+-]*)/);
+    if (fence) {
+      if (!inCode) {
+        inCode = true;
+        codeLang = fence[1] || "";
+        codeBuf = [];
+      } else {
+        const cls = codeLang ? ` class="language-${escapeHtmlLite(codeLang)}"` : "";
+        out.push(`<pre><code${cls}>${escapeHtmlLite(codeBuf.join("\n"))}</code></pre>`);
+        inCode = false;
+        codeLang = "";
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(line);
+      continue;
+    }
+    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) out.push(`<h${h[1].length}>${escapeHtmlLite(h[2])}</h${h[1].length}>`);
+    else if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) out.push("<hr>");
+    else if (line.trim()) out.push(`<p>${escapeHtmlLite(line)}</p>`);
+  }
+  if (inCode) {
+    const cls = codeLang ? ` class="language-${escapeHtmlLite(codeLang)}"` : "";
+    out.push(`<pre><code${cls}>${escapeHtmlLite(codeBuf.join("\n"))}</code></pre>`);
+  }
+  return out.join("\n");
+}
+
+function sanitizeSvgElement(rawSvgText) {
+  const parsed = new DOMParser().parseFromString(String(rawSvgText || ""), "image/svg+xml");
+  const svgEl = parsed.querySelector("svg");
+  if (!svgEl || parsed.querySelector("parsererror")) return null;
+  function cleanNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || "");
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const local = String(node.localName || node.tagName || "").toLowerCase();
+    if (SVG_FORBIDDEN_TAGS.has(local)) return null;
+    let clone;
+    if (local === "svg" || node.namespaceURI === "http://www.w3.org/2000/svg") {
+      clone = document.createElementNS("http://www.w3.org/2000/svg", node.localName || node.tagName);
+    } else if (node.namespaceURI === "http://www.w3.org/1999/xhtml") {
+      clone = document.createElement(node.localName || node.tagName);
+    } else {
+      clone = document.createElementNS("http://www.w3.org/2000/svg", node.localName || node.tagName);
+    }
+    for (const attr of Array.from(node.attributes || [])) {
+      const name = String(attr.name || "");
+      const lowName = name.toLowerCase();
+      const val = String(attr.value || "");
+      if (lowName.startsWith("on")) continue;
+      if ((lowName === "href" || lowName === "xlink:href") && /^(javascript:|https?:|\/\/)/i.test(val.trim())) {
+        continue;
+      }
+      if (lowName === "style" && /url\s*\(\s*['"]?\s*(?:https?:|\/\/)/i.test(val)) {
+        continue;
+      }
+      try {
+        if (name.startsWith("xlink:")) clone.setAttributeNS("http://www.w3.org/1999/xlink", name, val);
+        else clone.setAttribute(name, val);
+      } catch {}
+    }
+    for (const ch of node.childNodes) {
+      const cleaned = cleanNode(ch);
+      if (cleaned) clone.append(cleaned);
+    }
+    return clone;
+  }
+  return cleanNode(svgEl);
+}
+
+let mermaidInitTheme = "";
+async function renderMermaidSvg(code, themeMode = "light") {
+  const src = String(code || "").trim();
+  if (!src) return { ok: false, error: T().mmdEmpty };
+  if (typeof window > "u" || !window.mermaid || typeof window.mermaid.render != "function") {
+    return { ok: false, missingLib: true };
+  }
+  const targetTheme = themeMode === "dark" ? "dark" : "default";
+  if (mermaidInitTheme !== targetTheme && typeof window.mermaid.initialize == "function") {
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: targetTheme,
+      flowchart: { htmlLabels: true },
+    });
+    mermaidInitTheme = targetTheme;
+  }
+  const uid = `dv_mmd_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  try {
+    const out = await window.mermaid.render(uid, src);
+    const svgNode = sanitizeSvgElement(out?.svg || "");
+    if (!svgNode) return { ok: false, error: "Invalid SVG output" };
+    return { ok: true, svgNode };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err || "Syntax error") };
+  } finally {
+    try { document.getElementById(uid)?.remove(); } catch {}
+    try { document.getElementById(`d${uid}`)?.remove(); } catch {}
+  }
+}
+
+function buildSandboxedHtmlSrcdoc(rawHtml, bgMode) {
+  const src = String(rawHtml || "");
+  const isDark = bgMode === "dark";
+  const baseStyle = `<style>:where(:root){color-scheme:${isDark ? "dark" : "light"};background:${isDark ? "#0f172a" : "#ffffff"};color:${isDark ? "#e2e8f0" : "#1f2328"};}</style>`;
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${HTML_OFFLINE_CSP}">`;
+  const cleaned = src.replace(/<base\b[^>]*>/gi, "");
+  if (/<head\b[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<head\b([^>]*)>/i, `<head$1>${metaTag}${baseStyle}`);
+  }
+  if (/<html\b[^>]*>/i.test(cleaned)) {
+    return cleaned.replace(/<html\b([^>]*)>/i, `<html$1><head>${metaTag}${baseStyle}</head>`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${metaTag}${baseStyle}</head><body>${cleaned}</body></html>`;
+}
+
 function pdfZoomNum() {
   if (m.pdfZoom === "fit") return 1.35;
   const e = Number(m.pdfZoom);
@@ -755,6 +1269,7 @@ function filteredDocs() {
     if (m.cat === "image" && !IMAGE_EXTS.has(n)) return false;
     if (m.cat === "pdf" && n !== "pdf") return false;
     if (m.cat === "office" && !OFFICE_EXTS.has(n)) return false;
+    if (m.cat === "markup" && !MARKUP_EXTS.has(n)) return false;
     if (e && !`${t.name || ""} ${t.relPath || ""} ${t.role || ""} ${roleLabel(t)}`.toLowerCase().includes(e)) {
       return false;
     }
@@ -835,31 +1350,47 @@ async function refreshList() {
 
 async function loadDocPath(e, t = {}) {
   if (!e) return;
+  const sameFile = (m.doc?.path || "").toLowerCase() === String(e).toLowerCase();
+  const sheetChanged = t.sheet !== void 0 && m.doc?.kind === "spreadsheet" && t.sheet !== m.doc.activeSheet;
+  if (!sameFile || (sheetChanged && !t.preserveFilters)) {
+    resetSheetFilters();
+  }
+  const reqSeq = ++m.sheetReqSeq;
+  const q = t.query !== void 0 ? t.query : (sameFile && !sheetChanged ? m.sheetQuery : "");
+  const cf = t.column_filters !== void 0 ? t.column_filters : (sameFile && !sheetChanged ? activeColFiltersObj() : {});
   m.loading = true;
   setStatus(T().statusReadingDoc);
   renderToolbar();
+  const focusInfo = captureFocusState();
   const n = await callTool("app_load_doc", {
     path: e,
     page: t.page || 1,
     zoom: t.zoom || pdfZoomNum(),
     sheet: t.sheet || "",
     row_offset: t.row_offset || 0,
+    query: q,
+    column_filters: cf,
   });
+  if (reqSeq !== m.sheetReqSeq) return;
   m.loading = false;
   if (!n || n.ok === false || !n.document) {
     setStatus(n?.error || T().statusReadFailed, true);
     renderAll();
+    restoreFocusState(focusInfo);
     return;
   }
   m.doc = n.document;
-  m.pptxSlideIdx = 0;
-  m.pdfBatchPages = [];
-  m.imgView = "preview";
+  if (!sameFile) resetDocViewModes();
+  else {
+    m.pdfBatchPages = [];
+    m.mmdRenderSeq += 1;
+  }
   m.imgNaturalSize = { w: Number(m.doc.width) || 0, h: Number(m.doc.height) || 0 };
   if (m.doc.kind === "pdf" && m.pdfMode === "batch") m.pdfMode = "single";
   setStatus(T().statusOpened(m.doc.name));
   syncTabTitle();
   renderAll();
+  restoreFocusState(focusInfo);
 }
 
 async function loadPdfBatch(e, t) {
@@ -909,8 +1440,13 @@ async function attachContext() {
   const tr = T();
   let t = tr.ctxPreviewPrefix(e.path);
   if (e.kind === "pdf") t += tr.ctxPdfSuffix(e.page, e.pageCount);
-  else if (e.kind === "spreadsheet") t += tr.ctxSheetSuffix(e.activeSheet);
-  else if (e.kind === "pptx") t += tr.ctxPptSuffix(m.pptxSlideIdx + 1, e.slideCount);
+  else if (e.kind === "spreadsheet") {
+    t += tr.ctxSheetSuffix(e.activeSheet);
+    if (e.activeQuery) t += tr.ctxSheetFilterSuffix(e.activeQuery);
+  } else if (e.kind === "pptx") t += tr.ctxPptSuffix(m.pptxSlideIdx + 1, e.slideCount);
+  else if ((e.kind === "markdown" || e.kind === "html" || e.kind === "mermaid") && e.lineCount) {
+    t += tr.ctxLineSuffix(e.lineCount);
+  }
   try {
     await Ke.updateModelContext({
       content: [{ type: "text", text: t, _meta: { "com.google.antigravity/ui": { label: e.name } } }],
@@ -932,9 +1468,16 @@ function applyOpenResult(e) {
   if (Array.isArray(e.docs)) m.docs = e.docs;
   if (Array.isArray(e.recentFiles)) m.recentFiles = e.recentFiles;
   m.doc = e.document || null;
-  m.pptxSlideIdx = 0;
-  m.pdfBatchPages = [];
-  m.imgView = "preview";
+  if (m.doc?.kind === "spreadsheet") {
+    m.sheetQuery = String(m.doc.activeQuery || "");
+    m.sheetColFilters = m.doc.activeColumnFilters && typeof m.doc.activeColumnFilters == "object"
+      ? { ...m.doc.activeColumnFilters }
+      : {};
+    m.sheetFilterOpen = Object.keys(m.sheetColFilters).length > 0;
+  } else {
+    resetSheetFilters();
+  }
+  resetDocViewModes();
   m.imgNaturalSize = { w: Number(m.doc?.width) || 0, h: Number(m.doc?.height) || 0 };
   if (m.doc) setStatus(T().statusOpened(m.doc.name));
   else setStatus(m.scope === "conversation" ? T().statusOpenedEmptyChat : T().statusOpenedWorkspace(m.docs.length));
@@ -1101,6 +1644,7 @@ function renderSidebar() {
     ["image", tr.catImage],
     ["pdf", tr.catPdf],
     ["office", tr.catOffice],
+    ["markup", tr.catMarkup],
   ].map(([k, lbl]) => el("button", {
     className: `dv-cat-pill${m.cat === k ? " active" : ""}`,
     textContent: lbl,
@@ -1379,18 +1923,203 @@ function renderSubbar() {
       nodes.push(el("div", { className: "dv-seg dv-sheet-tabs" }, sheets.map((sName) => el("button", {
         className: `dv-seg-btn${sName === doc.activeSheet ? " active" : ""}`,
         textContent: sName,
-        onClick: () => reloadCurrentDoc({ sheet: sName, row_offset: 0 }),
+        onClick: () => {
+          resetSheetFilters();
+          reloadCurrentDoc({ sheet: sName, row_offset: 0, query: "", column_filters: {} });
+        },
       }))));
     }
+    const cfCount = Object.keys(activeColFiltersObj()).length;
+    const searchInput = el("input", {
+      className: "dv-input dv-sheet-search-input",
+      type: "text",
+      value: m.sheetQuery,
+      placeholder: tr.sheetSearchPlaceholder,
+      "data-dv-focus-key": "sheet-query",
+      onInput: (ev) => {
+        m.sheetQuery = ev.target.value;
+        scheduleSheetReload();
+      },
+      onKeydown: (ev) => {
+        if (ev.key === "Enter") flushSheetReload();
+      },
+    });
+    const searchBox = el("div", { className: "dv-sheet-search-box" }, [
+      searchInput,
+      m.sheetQuery ? el("button", {
+        className: "dv-btn dv-btn-clear",
+        title: tr.sheetClearBtn,
+        textContent: "✕",
+        onClick: () => {
+          m.sheetQuery = "";
+          flushSheetReload();
+        },
+      }) : null,
+    ]);
+    const filterToggleBtn = el("button", {
+      className: `dv-btn dv-btn-sm${m.sheetFilterOpen || cfCount > 0 ? " dv-btn-accent" : ""}`,
+      textContent: `🔽 ${tr.sheetColFilterToggle(cfCount)}`,
+      onClick: () => {
+        m.sheetFilterOpen = !m.sheetFilterOpen;
+        renderSubbar();
+        renderViewport();
+      },
+    });
+    const clearAllBtn = hasAnySheetFilter()
+      ? el("button", {
+        className: "dv-btn dv-btn-sm dv-btn-clear",
+        textContent: tr.sheetClearAllFilters,
+        onClick: clearAllSheetFiltersAndReload,
+      })
+      : null;
+    const matchPill = renderSheetMatchCount(doc);
     const off = doc.rowOffset || 0;
     const size = doc.pageSize || 200;
-    const total = doc.totalRows || 0;
-    const end = Math.min(total, off + (doc.rows?.length || 0));
+    const effTotal = typeof doc.filteredRows == "number" ? doc.filteredRows : (doc.totalRows || 0);
+    const end = Math.min(effTotal, off + (doc.rows?.length || 0));
     nodes.push(
-      el("button", { className: "dv-btn dv-btn-sm", textContent: tr.prevPage, disabled: off <= 0, onClick: () => reloadCurrentDoc({ sheet: doc.activeSheet, row_offset: Math.max(0, off - size) }) }),
-      el("span", { className: "dv-sep-text", textContent: total ? tr.sheetRows(off + 1, end, total) : tr.sheetZeroRows }),
-      el("button", { className: "dv-btn dv-btn-sm", textContent: tr.nextPage, disabled: off + size >= total, onClick: () => reloadCurrentDoc({ sheet: doc.activeSheet, row_offset: off + size }) }),
+      searchBox,
+      filterToggleBtn,
+      clearAllBtn,
+      matchPill,
+      el("span", { className: "dv-divider" }),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.prevPage,
+        disabled: off <= 0,
+        onClick: () => reloadCurrentDoc({
+          sheet: doc.activeSheet,
+          row_offset: Math.max(0, off - size),
+          query: m.sheetQuery,
+          column_filters: activeColFiltersObj(),
+          preserveFilters: true,
+        }),
+      }),
+      el("span", { className: "dv-sep-text", textContent: effTotal ? tr.sheetRows(off + 1, end, effTotal) : tr.sheetZeroRows }),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.nextPage,
+        disabled: off + size >= effTotal,
+        onClick: () => reloadCurrentDoc({
+          sheet: doc.activeSheet,
+          row_offset: off + size,
+          query: m.sheetQuery,
+          column_filters: activeColFiltersObj(),
+          preserveFilters: true,
+        }),
+      }),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.copyPageTsv,
+        disabled: !(doc.rows && doc.rows.length),
+        onClick: () => {
+          const tsv = (doc.rows || []).map((row) => row.join("\t")).join("\n");
+          copyTextWithStatus(tsv, tr.tsvCopied);
+        },
+      }),
     );
+  } else if (doc.kind === "markdown") {
+    nodes.push(
+      el("div", { className: "dv-seg" }, [
+        ["rich", tr.mdRich],
+        ["source", tr.mdSource],
+      ].map(([k, lbl]) => el("button", {
+        className: `dv-seg-btn${m.mdMode === k ? " active" : ""}`,
+        textContent: lbl,
+        onClick: () => { m.mdMode = k; renderSubbar(); renderViewport(); },
+      }))),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.copySource,
+        onClick: () => copyTextWithStatus(doc.source || "", tr.sourceCopied),
+      }),
+      doc.lineCount ? el("span", { className: "dv-muted-tag", textContent: tr.lineCountTag(doc.lineCount) }) : null,
+    );
+  } else if (doc.kind === "html") {
+    nodes.push(
+      el("div", { className: "dv-seg" }, [
+        ["preview", tr.htmlPreview],
+        ["source", tr.htmlSource],
+      ].map(([k, lbl]) => el("button", {
+        className: `dv-seg-btn${m.htmlMode === k ? " active" : ""}`,
+        textContent: lbl,
+        onClick: () => { m.htmlMode = k; renderSubbar(); renderViewport(); },
+      }))),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.copySource,
+        onClick: () => copyTextWithStatus(doc.source || "", tr.sourceCopied),
+      }),
+      m.htmlMode === "preview" ? el("div", { className: "dv-seg" }, [
+        ["light", tr.bgLight],
+        ["dark", tr.bgDark],
+      ].map(([k, lbl]) => el("button", {
+        className: `dv-seg-btn${m.htmlBg === k ? " active" : ""}`,
+        textContent: lbl,
+        onClick: () => { m.htmlBg = k; renderSubbar(); renderViewport(); },
+      }))) : null,
+      doc.lineCount ? el("span", { className: "dv-muted-tag", textContent: tr.lineCountTag(doc.lineCount) }) : null,
+    );
+  } else if (doc.kind === "mermaid") {
+    nodes.push(
+      el("div", { className: "dv-seg" }, [
+        ["preview", tr.mmdDiagram],
+        ["source", tr.mmdSource],
+      ].map(([k, lbl]) => el("button", {
+        className: `dv-seg-btn${m.mmdMode === k ? " active" : ""}`,
+        textContent: lbl,
+        onClick: () => { m.mmdMode = k; renderSubbar(); renderViewport(); },
+      }))),
+      el("button", {
+        className: "dv-btn dv-btn-sm",
+        textContent: tr.copySource,
+        onClick: () => copyTextWithStatus(doc.source || "", tr.sourceCopied),
+      }),
+    );
+    if (m.mmdMode === "preview") {
+      const zOpts = [["fit", tr.fitWindow], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"]];
+      const zSel = el("select", {
+        className: "dv-select dv-img-zoom-select",
+        value: m.mmdZoom,
+        onChange: (ev) => { m.mmdZoom = ev.target.value; applyMmdZoom(); },
+      }, zOpts.map(([val, lbl]) => el("option", { value: val, textContent: lbl })));
+      zSel.value = m.mmdZoom;
+      nodes.push(
+        el("span", { className: "dv-divider" }),
+        zSel,
+        el("button", {
+          className: "dv-btn dv-btn-sm",
+          textContent: "−",
+          title: tr.zoomOutTitle,
+          onClick: () => {
+            const cur = m.mmdZoom === "fit" ? 1 : Number(m.mmdZoom);
+            m.mmdZoom = String(Math.max(0.5, Math.round((cur - 0.25) * 100) / 100));
+            renderSubbar();
+            applyMmdZoom();
+          },
+        }),
+        el("button", {
+          className: "dv-btn dv-btn-sm",
+          textContent: "+",
+          title: tr.zoomInTitle,
+          onClick: () => {
+            const cur = m.mmdZoom === "fit" ? 1 : Number(m.mmdZoom);
+            m.mmdZoom = String(Math.min(3, Math.round((cur + 0.25) * 100) / 100));
+            renderSubbar();
+            applyMmdZoom();
+          },
+        }),
+        el("div", { className: "dv-seg" }, [
+          ["checker", tr.bgChecker],
+          ["light", tr.bgLight],
+          ["dark", tr.bgDark],
+        ].map(([k, lbl]) => el("button", {
+          className: `dv-seg-btn${m.mmdBg === k ? " active" : ""}`,
+          textContent: lbl,
+          onClick: () => { m.mmdBg = k; renderSubbar(); renderViewport(); },
+        }))),
+      );
+    }
   } else if (doc.kind === "pptx") {
     const count = doc.slideCount || doc.slides?.length || 0;
     nodes.push(
@@ -1518,33 +2247,194 @@ function renderViewport() {
 
   if (doc.kind === "spreadsheet") {
     const rows = Array.isArray(doc.rows) ? doc.rows : [];
-    const maxCols = Math.max(doc.maxCols || 0, ...rows.map((r) => r.length), 0);
-    if (!rows.length) {
-      viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [el("div", { className: "dv-empty-title", textContent: tr.sheetEmpty })]));
+    const headerRow = Array.isArray(doc.headerRow) ? doc.headerRow : [];
+    const maxCols = Math.max(doc.maxCols || 0, headerRow.length, ...rows.map((r) => r.length), 0);
+    const totalRows = Number(doc.totalRows) || 0;
+    if (!rows.length && maxCols === 0 && totalRows === 0) {
+      viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [el("div", { className: "dv-empty-title", textContent: doc.emptyHint || tr.sheetEmpty })]));
       return;
     }
-    const colName = (idx) => {
-      let n = idx + 1;
-      let s = "";
-      while (n > 0) {
-        const rem = (n - 1) % 26;
-        s = String.fromCharCode(65 + rem) + s;
-        n = Math.floor((n - 1) / 26);
-      }
-      return s;
-    };
-    const thead = el("thead", {}, [
+    const activeFilters = doc.activeColumnFilters && typeof doc.activeColumnFilters == "object" ? doc.activeColumnFilters : {};
+    const showFilterRow = m.sheetFilterOpen || Object.keys(activeColFiltersObj()).length > 0 || Object.keys(activeFilters).length > 0;
+    const headRows = [
       el("tr", {}, [
         el("th", { className: "dv-row-idx", textContent: "#" }),
-        ...Array.from({ length: maxCols }, (_, i) => el("th", { textContent: colName(i) })),
+        ...Array.from({ length: maxCols }, (_, i) => {
+          const letter = sheetColLetter(i);
+          const sub = String(headerRow[i] || "").trim();
+          return el("th", { title: sub ? `${letter}: ${sub}` : letter }, [
+            el("div", { className: "dv-sheet-col-header" }, [
+              el("span", { textContent: letter }),
+              sub ? el("span", { className: "dv-sheet-col-sub", textContent: sub }) : null,
+            ]),
+          ]);
+        }),
       ]),
-    ]);
+    ];
+    if (showFilterRow) {
+      headRows.push(el("tr", { className: "dv-col-filter-row" }, [
+        el("th", { className: "dv-row-idx", textContent: "⛃" }),
+        ...Array.from({ length: maxCols }, (_, i) => {
+          const colKey = String(i);
+          const curVal = m.sheetColFilters[colKey] || "";
+          const inp = el("input", {
+            className: "dv-col-filter-input",
+            type: "text",
+            value: curVal,
+            placeholder: tr.sheetColFilterPlaceholder(sheetColLetter(i)),
+            "data-dv-focus-key": `sheet-col-${colKey}`,
+            onInput: (ev) => {
+              const v = ev.target.value;
+              if (v) m.sheetColFilters[colKey] = v;
+              else delete m.sheetColFilters[colKey];
+              scheduleSheetReload();
+            },
+            onKeydown: (ev) => {
+              if (ev.key === "Enter") flushSheetReload();
+            },
+          });
+          return el("th", {}, [
+            el("div", { className: "dv-col-filter-cell" }, [
+              inp,
+              curVal ? el("button", {
+                className: "dv-col-filter-clear",
+                title: tr.sheetClearBtn,
+                textContent: "✕",
+                onClick: () => {
+                  delete m.sheetColFilters[colKey];
+                  flushSheetReload();
+                },
+              }) : null,
+            ]),
+          ]);
+        }),
+      ]));
+    }
+    const thead = el("thead", {}, headRows);
     const off = doc.rowOffset || 0;
-    const tbody = el("tbody", {}, rows.map((row, rIdx) => el("tr", {}, [
-      el("td", { className: "dv-row-idx", textContent: String(off + rIdx + 1) }),
-      ...Array.from({ length: maxCols }, (_, cIdx) => el("td", { textContent: row[cIdx] ?? "" })),
-    ])));
-    viewportEl.replaceChildren(el("div", { className: "dv-sheet-wrap" }, [el("table", { className: "dv-sheet-table" }, [thead, tbody])]));
+    const rowNumbers = Array.isArray(doc.rowNumbers) ? doc.rowNumbers : [];
+    const globalNeedle = String(doc.activeQuery || "").trim();
+    const tbodyRows = rows.length
+      ? rows.map((row, rIdx) => el("tr", {}, [
+        el("td", { className: "dv-row-idx", textContent: String(rowNumbers[rIdx] ?? (off + rIdx + 1)) }),
+        ...Array.from({ length: maxCols }, (_, cIdx) => {
+          const td = el("td", { title: String(row[cIdx] ?? "") });
+          const colNeedle = String(activeFilters[String(cIdx)] || m.sheetColFilters[String(cIdx)] || "").trim();
+          appendHighlightedText(td, row[cIdx] ?? "", [globalNeedle, colNeedle]);
+          return td;
+        }),
+      ]))
+      : [el("tr", {}, [
+        el("td", {
+          className: "dv-sheet-empty-cell",
+          colspan: String(maxCols + 1),
+        }, [
+          el("div", { className: "dv-sheet-empty-box" }, [
+            el("div", { textContent: doc.emptyHint || (totalRows > 0 ? tr.sheetNoMatch(totalRows) : tr.sheetEmpty) }),
+            hasAnySheetFilter() ? el("button", {
+              className: "dv-btn dv-btn-sm dv-btn-primary",
+              textContent: tr.sheetClearAllFilters,
+              onClick: clearAllSheetFiltersAndReload,
+            }) : null,
+          ]),
+        ]),
+      ])];
+    const tbody = el("tbody", {}, tbodyRows);
+    const wrapNodes = [];
+    if (doc.scanTruncated) wrapNodes.push(el("div", { className: "dv-note-warn", textContent: tr.sheetScanTruncated }));
+    wrapNodes.push(el("div", { className: "dv-sheet-wrap" }, [el("table", { className: "dv-sheet-table" }, [thead, tbody])]));
+    viewportEl.replaceChildren(...wrapNodes);
+    return;
+  }
+
+  if (doc.kind === "markdown") {
+    if (m.mdMode === "source") {
+      viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
+        doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
+        el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mdEmpty }),
+      ]));
+      return;
+    }
+    const article = el("article", { className: "dv-paper dv-md-body" });
+    if (doc.truncated) article.append(el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }));
+    const rawHtml = parseMarkdownOffline(doc.source || "");
+    const { fragment, mermaidBlocks } = sanitizeMarkdownHtml(rawHtml);
+    if (fragment.childNodes.length) article.append(fragment);
+    else article.append(el("div", { className: "dv-empty-small", textContent: tr.mdEmpty }));
+    viewportEl.replaceChildren(article);
+    if (mermaidBlocks.length) {
+      const seq = ++m.mmdRenderSeq;
+      for (const blk of mermaidBlocks) {
+        const container = article.querySelector(`[data-dv-mmd-idx="${blk.idx}"]`);
+        if (!container) continue;
+        renderMermaidSvg(blk.code, "light").then((res) => {
+          if (seq !== m.mmdRenderSeq) return;
+          if (res.ok && res.svgNode) {
+            container.replaceChildren(res.svgNode);
+          } else {
+            const msg = res.missingLib ? tr.mmdMissingLib : tr.mmdSyntaxError(res.error || "");
+            container.replaceChildren(el("div", { className: "dv-md-mermaid-fallback" }, [
+              el("div", { className: "dv-note-warn", textContent: msg }),
+              el("pre", { className: "dv-plain-pre", textContent: blk.code }),
+            ]));
+          }
+        });
+      }
+    }
+    return;
+  }
+
+  if (doc.kind === "html") {
+    if (m.htmlMode === "source") {
+      viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
+        doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
+        el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.htmlEmpty }),
+      ]));
+      return;
+    }
+    const stage = el("div", { className: `dv-html-stage${m.htmlBg === "dark" ? " dark" : ""}` });
+    if (doc.truncated) stage.append(el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }));
+    const frame = document.createElement("iframe");
+    frame.className = "dv-html-frame";
+    // Strictly allow-scripts without allow-same-origin, plus offline CSP inside srcdoc.
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.srcdoc = buildSandboxedHtmlSrcdoc(doc.source || "", m.htmlBg);
+    stage.append(frame);
+    viewportEl.replaceChildren(stage);
+    return;
+  }
+
+  if (doc.kind === "mermaid") {
+    if (m.mmdMode === "source") {
+      viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
+        doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
+        el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mmdEmpty }),
+      ]));
+      return;
+    }
+    const seq = ++m.mmdRenderSeq;
+    const holder = el("div", { className: `dv-mmd-stage-svg${m.mmdZoom === "fit" ? " fit" : ""}` }, [
+      el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
+    ]);
+    const stage = el("div", { className: `dv-img-stage dv-img-bg-${m.mmdBg}` }, [holder]);
+    viewportEl.replaceChildren(
+      doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : "",
+      stage,
+    );
+    renderMermaidSvg(doc.source || "", m.mmdBg === "dark" ? "dark" : "light").then((res) => {
+      if (seq !== m.mmdRenderSeq) return;
+      if (res.ok && res.svgNode) {
+        holder.replaceChildren(res.svgNode);
+        applyMmdZoom();
+      } else {
+        const msg = res.missingLib ? tr.mmdMissingLib : tr.mmdSyntaxError(res.error || "");
+        viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
+          el("div", { className: "dv-note-warn", textContent: msg }),
+          el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mmdEmpty }),
+        ]));
+      }
+    });
     return;
   }
 
@@ -1583,6 +2473,33 @@ function renderViewport() {
     });
     viewportEl.replaceChildren(el("div", { className: "dv-pdf-stack" }, cards));
   }
+}
+
+function applyMmdZoom() {
+  const holder = viewportEl.querySelector(".dv-mmd-stage-svg");
+  if (!holder) return;
+  const svg = holder.querySelector("svg");
+  if (!svg) return;
+  if (m.mmdZoom === "fit") {
+    holder.classList.add("fit");
+    svg.style.width = "";
+    svg.style.height = "";
+    return;
+  }
+  holder.classList.remove("fit");
+  const z = Number(m.mmdZoom) || 1;
+  let baseW = 0;
+  const vb = svg.getAttribute("viewBox");
+  if (vb) {
+    const parts = vb.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && Number.isFinite(parts[2]) && parts[2] > 0) baseW = parts[2];
+  }
+  if (!baseW) {
+    const rect = svg.getBoundingClientRect();
+    baseW = rect.width || 600;
+  }
+  svg.style.width = `${Math.round(baseW * z)}px`;
+  svg.style.height = "auto";
 }
 
 function renderAll() {

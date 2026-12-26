@@ -1,15 +1,15 @@
 {
   "name": "doc-viewer",
   "displayName": "Doc & Image Viewer",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "author": "LeoSU12138",
   "homepage": "https://github.com/LeoSU12138/agy-docview",
   "repository": "https://github.com/LeoSU12138/agy-docview",
-  "description": "Unified offline viewer for PDF, Word, Excel, CSV/TSV, PowerPoint, and local images (SVG rendered graphically by default) in Antigravity, with bilingual Auto / Chinese / English UI and Chat / Workspace switching.",
+  "description": "Unified offline viewer for PDF, Word, Excel/CSV/TSV (with cross-column search & multi-column filtering), PowerPoint, Markdown (with offline Mermaid), sandboxed HTML, Mermaid diagrams, and local images in Antigravity, with bilingual Auto / Chinese / English UI and Chat / Workspace switching.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Doc & Image Viewer",
-    "Preview PDF, Word, Excel, or PPT files from this conversation",
-    "Render and inspect the generated SVG or PNG image in the viewer"
+    "Preview and search Excel, CSV, PDF, Markdown, or HTML files from this conversation",
+    "Render and inspect the generated Mermaid diagram, SVG, or PNG image in the viewer"
   ]
 }

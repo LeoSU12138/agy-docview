@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,9 @@ POSIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/\\])(/(?:Users|home|tmp|var|opt|mnt
 QUOTED_STR_RE = re.compile(r'"([^"\r\n]+)"|\'([^\'\r\n]+)\'')
 LINE_HASH_RE = re.compile(r"(?:#L\d.*|\?.*)$")
 COMPILED_SIBLING_SOURCES = {".tex", ".md", ".typ", ".rst"}
+COMPILED_EDIT_SOURCES = {".tex", ".typ", ".rst"}
 COMPILED_SIBLING_TARGETS = (".pdf", ".docx", ".pptx", ".html")
+INTERNAL_PLUGIN_DOC_NAMES = {"skill.md", "agents.md"}
 SLASH_ONLY_RE = re.compile(r"^/[a-zA-Z0-9_-]+(?:\s+.*)?$")
 SKIP_CONV_SEGMENTS = {".system_generated", ".tempmediaStorage", "scratch"}
 VALID_LANG_PREFS = {"auto", "zh-CN", "en"}
@@ -67,7 +69,12 @@ ROLE_LABELS: dict[str, dict[str, str]] = {
 
 APP_URI = "ui://doc-viewer/app.html"
 IMAGE_EXTS = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tiff", ".tif"}
-SUPPORTED_EXTS = {".pdf", ".docx", ".xlsx", ".csv", ".tsv", ".pptx"} | IMAGE_EXTS
+OFFICE_DOC_EXTS = {".pdf", ".docx", ".xlsx", ".csv", ".tsv", ".pptx"}
+MARKDOWN_EXTS = {".md", ".markdown"}
+HTML_EXTS = {".html", ".htm"}
+MERMAID_EXTS = {".mmd", ".mermaid"}
+MARKUP_EXTS = MARKDOWN_EXTS | HTML_EXTS | MERMAID_EXTS
+SUPPORTED_EXTS = OFFICE_DOC_EXTS | IMAGE_EXTS | MARKUP_EXTS
 IMAGE_MIME_MAP = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -81,12 +88,17 @@ IMAGE_MIME_MAP = {
 MAX_LIST_FILES = 300
 MAX_LIST_DEPTH = 4
 CSV_PAGE_ROWS = 200
+MAX_SPREADSHEET_SCAN_ROWS = 200_000
+MAX_SHEET_COLS = 100
 MAX_OPEN_DOC_IMAGE_URL_LEN = 320_000
 MAX_DOCX_HTML_LEN = 6_000_000
 MAX_SINGLE_IMAGE_BYTES = 1_500_000
 MAX_PREVIEW_IMAGE_BYTES = 6 * 1024 * 1024
 MAX_PREVIEW_SVG_BYTES = 5 * 1024 * 1024
 MAX_SVG_SOURCE_CHARS = 200_000
+MAX_MARKUP_SOURCE_CHARS = 400_000
+MAX_HTML_SOURCE_CHARS = 1_500_000
+MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024
 MAX_PPTX_TOTAL_IMAGE_BYTES = 6_000_000
 
 SKIP_DIR_NAMES = {
@@ -118,7 +130,8 @@ GLOBAL_META: dict[str, Any] = {
         ]
     },
 }
-FILE_VIEWER_EXTS = sorted(SUPPORTED_EXTS)
+# Keep default file-viewer entrypoint decoupled so built-in Markdown/HTML editors are not hijacked.
+FILE_VIEWER_EXTS = sorted(OFFICE_DOC_EXTS | IMAGE_EXTS)
 FILE_META: dict[str, Any] = {
     "ui": {"resourceUri": APP_URI},
     "com.google.antigravity/ui": {
@@ -662,6 +675,33 @@ def _scan_conversation_docs(
     role_map = ROLE_LABELS[eff_lang]
     records: dict[str, dict[str, Any]] = {}
 
+    def _is_internal_plugin_read(rp: Path, role_key: str) -> bool:
+        if role_key != "read":
+            return False
+        ws_resolved: Path | None = None
+        if workspace is not None:
+            try:
+                ws_resolved = workspace.resolve(strict=False)
+            except Exception:
+                ws_resolved = workspace
+        if ws_resolved is not None and (rp == ws_resolved or ws_resolved in rp.parents):
+            return False
+        try:
+            builtin_dir = (APP_DATA_DIR / "builtin").resolve(strict=False)
+            mcp_dir = (APP_DATA_DIR / "mcp").resolve(strict=False)
+            if builtin_dir in rp.parents or mcp_dir in rp.parents:
+                return True
+        except Exception:
+            pass
+        if rp.name.lower() in INTERNAL_PLUGIN_DOC_NAMES:
+            try:
+                plugins_root = (Path.home() / ".gemini" / "config" / "plugins").resolve(strict=False)
+                if plugins_root in rp.parents:
+                    return True
+            except Exception:
+                pass
+        return False
+
     def _record_file(p: Path, priority: int, role_key: str, step: int) -> None:
         try:
             rp = p.resolve(strict=False)
@@ -670,6 +710,8 @@ def _scan_conversation_docs(
         if _path_is_internal_skip(rp):
             return
         if rp.suffix.lower() not in SUPPORTED_EXTS:
+            return
+        if _is_internal_plugin_read(rp, role_key):
             return
         try:
             if not rp.is_file():
@@ -692,6 +734,27 @@ def _scan_conversation_docs(
             if step > existing["step"]:
                 existing["step"] = step
 
+    def _record_compiled_sibling(src_path: Path, sib_path: Path, step: int) -> None:
+        try:
+            rp_src = src_path.resolve(strict=False)
+            rp_sib = sib_path.resolve(strict=False)
+        except Exception:
+            rp_src = src_path
+            rp_sib = sib_path
+        if rp_sib == rp_src:
+            return
+        if rp_sib.suffix.lower() not in SUPPORTED_EXTS:
+            return
+        try:
+            if not rp_sib.is_file():
+                return
+            if rp_src.is_file():
+                if rp_sib.stat().st_mtime < rp_src.stat().st_mtime - 60:
+                    return
+        except OSError:
+            return
+        _record_file(rp_sib, 4, "output", step)
+
     def _add_candidate(
         raw_path: Any,
         priority: int,
@@ -699,6 +762,7 @@ def _scan_conversation_docs(
         step: int,
         base_dir: Path | None = None,
         check_compiled_siblings: bool = False,
+        compiled_source_exts: set[str] | None = None,
     ) -> None:
         val = _unwrap_arg(raw_path)
         if not isinstance(val, str):
@@ -710,15 +774,16 @@ def _scan_conversation_docs(
         if p is None:
             return
         _record_file(p, priority, role_key, step)
-        if check_compiled_siblings and p.suffix.lower() in COMPILED_SIBLING_SOURCES:
+        allowed_sources = compiled_source_exts if compiled_source_exts is not None else COMPILED_SIBLING_SOURCES
+        if check_compiled_siblings and p.suffix.lower() in allowed_sources:
             for tgt_ext in COMPILED_SIBLING_TARGETS:
                 if tgt_ext not in SUPPORTED_EXTS:
                     continue
                 sib = p.with_suffix(tgt_ext)
-                _record_file(sib, 4, "output", step)
+                _record_compiled_sibling(p, sib, step)
                 if base_dir is not None and not Path(cleaned).is_absolute():
                     sib_ws = (base_dir / Path(cleaned)).with_suffix(tgt_ext)
-                    _record_file(sib_ws, 4, "output", step)
+                    _record_compiled_sibling(p, sib_ws, step)
 
     def _scan_dir_uploads(root: Path, depth: int) -> None:
         if depth > 2:
@@ -799,7 +864,15 @@ def _scan_conversation_docs(
                                 if not isinstance(args, dict):
                                     continue
                             if name in {"write_file", "edit_file"}:
-                                _add_candidate(args.get("Path"), 4, "output", step_num, workspace, check_compiled_siblings=True)
+                                _add_candidate(
+                                    args.get("Path"),
+                                    4,
+                                    "output",
+                                    step_num,
+                                    workspace,
+                                    check_compiled_siblings=True,
+                                    compiled_source_exts=COMPILED_EDIT_SOURCES,
+                                )
                             elif name == "read_file":
                                 _add_candidate(args.get("Path"), 1, "read", step_num, workspace)
                             elif name == "open_document":
@@ -1130,44 +1203,303 @@ def _render_docx(p: Path, lang: str = "en") -> dict[str, Any]:
     return _render_docx_bytes(p.read_bytes(), _file_meta(p), lang=lang)
 
 
-def _read_delimited_bytes(raw_bytes: bytes, meta: dict[str, Any], delimiter: str, row_offset: int = 0, lang: str = "en") -> dict[str, Any]:
-    text = None
-    for enc in ("utf-8-sig", "gb18030", "latin-1"):
-        try:
-            text = raw_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        text = raw_bytes.decode("utf-8", errors="replace")
+def _col_idx_to_letter(idx: int) -> str:
+    n = int(idx) + 1
+    out = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out
 
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    all_rows = list(reader)
-    total_rows = len(all_rows)
+
+def _col_letter_to_idx(raw: str) -> int | None:
+    s = str(raw or "").strip().upper()
+    if not s or len(s) > 3 or not s.isascii() or not s.isalpha():
+        return None
+    val = 0
+    for ch in s:
+        val = val * 26 + (ord(ch) - 64)
+    idx = val - 1
+    return idx if 0 <= idx < MAX_SHEET_COLS else None
+
+
+def _normalize_column_filters(raw_filters: dict[str, Any] | str | None) -> dict[str, str]:
+    obj = _unwrap_arg(raw_filters)
+    if not isinstance(obj, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for k, v in obj.items():
+        ks = str(k or "").strip()
+        vs = str(v if v is not None else "").strip()
+        if ks and vs:
+            cleaned[ks] = vs
+    return cleaned
+
+
+def _resolve_column_filters(
+    clean_filters: dict[str, str],
+    first_row: list[str],
+) -> tuple[list[tuple[int, str]], bool]:
+    if not clean_filters:
+        return [], False
+    header_map: dict[str, int] = {}
+    for idx, cell in enumerate(first_row):
+        low = str(cell or "").strip().lower()
+        if low and low not in header_map:
+            header_map[low] = idx
+
+    resolved: list[tuple[int, str]] = []
+    has_unmatched_col = False
+    for k, val in clean_filters.items():
+        ks = k.strip()
+        val_low = val.lower()
+        if ks.isdigit():
+            cidx = int(ks)
+            if 0 <= cidx < MAX_SHEET_COLS:
+                resolved.append((cidx, val_low))
+            else:
+                has_unmatched_col = True
+        elif ks.lower() in header_map:
+            resolved.append((header_map[ks.lower()], val_low))
+        else:
+            letter_idx = _col_letter_to_idx(ks)
+            if letter_idx is not None:
+                resolved.append((letter_idx, val_low))
+            else:
+                has_unmatched_col = True
+    return resolved, has_unmatched_col
+
+
+def _stream_filter_rows(
+    row_iter: Any,
+    meta: dict[str, Any],
+    sheets: list[str],
+    active_sheet: str,
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
+    clean_query = str(query or "").strip()
+    q_low = clean_query.lower()
+    clean_filters = _normalize_column_filters(column_filters)
     start = max(0, int(row_offset or 0))
-    if start >= total_rows and total_rows > 0:
-        start = max(0, ((total_rows - 1) // CSV_PAGE_ROWS) * CSV_PAGE_ROWS)
-    sliced = all_rows[start : start + CSV_PAGE_ROWS]
-    max_cols = max((len(r) for r in sliced), default=0)
-    sheet_name = str(meta.get("name") or _tr(lang, "数据", "Data"))
+
+    first_row: list[str] = []
+    resolved_filters: list[tuple[int, str]] = []
+    has_unmatched_col = False
+
+    total_rows = 0
+    filtered_rows = 0
+    max_cols = 0
+    scan_truncated = False
+
+    page_rows: list[list[str]] = []
+    page_row_nums: list[int] = []
+    tail_buf: deque[tuple[int, list[str]]] = deque(maxlen=CSV_PAGE_ROWS)
+
+    for idx, raw_row in enumerate(row_iter):
+        if idx >= MAX_SPREADSHEET_SCAN_ROWS:
+            scan_truncated = True
+            break
+        vals = ["" if v is None else str(v) for v in raw_row[:MAX_SHEET_COLS]]
+        total_rows = idx + 1
+        if len(vals) > max_cols:
+            max_cols = len(vals)
+        if idx == 0:
+            first_row = vals
+            resolved_filters, has_unmatched_col = _resolve_column_filters(clean_filters, first_row)
+
+        if has_unmatched_col:
+            continue
+        if q_low and not any(q_low in cell.lower() for cell in vals):
+            continue
+        if resolved_filters:
+            matched_all = True
+            for cidx, needle_low in resolved_filters:
+                if cidx >= len(vals) or needle_low not in vals[cidx].lower():
+                    matched_all = False
+                    break
+            if not matched_all:
+                continue
+
+        match_pos = filtered_rows
+        filtered_rows += 1
+        if start <= match_pos < start + CSV_PAGE_ROWS:
+            page_rows.append(vals)
+            page_row_nums.append(idx + 1)
+        tail_buf.append((idx + 1, vals))
+
+    clamped_start = start
+    if filtered_rows > 0 and start >= filtered_rows:
+        clamped_start = max(0, ((filtered_rows - 1) // CSV_PAGE_ROWS) * CSV_PAGE_ROWS)
+        tail_len = filtered_rows - clamped_start
+        if tail_len <= len(tail_buf):
+            tail_list = list(tail_buf)[-tail_len:]
+            page_row_nums = [item[0] for item in tail_list]
+            page_rows = [item[1] for item in tail_list]
+    elif filtered_rows == 0:
+        clamped_start = 0
+
+    if filtered_rows == 0:
+        if total_rows == 0:
+            empty_hint = _tr(lang, "当前工作表没有数据", "This sheet is empty")
+        else:
+            empty_hint = _tr(
+                lang,
+                f"未找到匹配行（共 {total_rows} 行）",
+                f"No matching rows found (out of {total_rows} rows)",
+            )
+    else:
+        empty_hint = ""
+
     return {
         "kind": "spreadsheet",
         **meta,
-        "sheets": [sheet_name],
-        "activeSheet": sheet_name,
-        "rows": sliced,
-        "rowOffset": start,
+        "sheets": sheets,
+        "activeSheet": active_sheet,
+        "rows": page_rows,
+        "rowNumbers": page_row_nums,
+        "headerRow": first_row,
+        "rowOffset": clamped_start,
         "pageSize": CSV_PAGE_ROWS,
         "totalRows": total_rows,
-        "maxCols": min(max_cols, 100),
+        "filteredRows": filtered_rows,
+        "maxCols": min(max_cols, MAX_SHEET_COLS),
+        "activeQuery": clean_query,
+        "activeColumnFilters": clean_filters,
+        "emptyHint": empty_hint,
+        "scanTruncated": scan_truncated,
     }
 
 
-def _read_delimited(p: Path, delimiter: str, row_offset: int = 0, lang: str = "en") -> dict[str, Any]:
-    return _read_delimited_bytes(p.read_bytes(), _file_meta(p), delimiter=delimiter, row_offset=row_offset, lang=lang)
+def _detect_text_encoding(sample: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            sample.decode(enc)
+            return enc
+        except UnicodeDecodeError:
+            continue
+    return "latin-1"
 
 
-def _read_xlsx_bytes(raw: bytes, meta: dict[str, Any], sheet: str = "", row_offset: int = 0, lang: str = "en") -> dict[str, Any]:
+def _decode_text_bytes(raw_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _read_delimited_bytes(
+    raw_bytes: bytes,
+    meta: dict[str, Any],
+    delimiter: str,
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
+    text = _decode_text_bytes(raw_bytes)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    sheet_name = str(meta.get("name") or _tr(lang, "数据", "Data"))
+    return _stream_filter_rows(
+        reader,
+        meta=meta,
+        sheets=[sheet_name],
+        active_sheet=sheet_name,
+        row_offset=row_offset,
+        query=query,
+        column_filters=column_filters,
+        lang=lang,
+    )
+
+
+def _read_delimited(
+    p: Path,
+    delimiter: str,
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
+    with p.open("rb") as fb:
+        sample = fb.read(65536)
+    enc = _detect_text_encoding(sample)
+    sheet_name = p.name or _tr(lang, "数据", "Data")
+    try:
+        with p.open("r", encoding=enc, errors="replace", newline="") as ft:
+            reader = csv.reader(ft, delimiter=delimiter)
+            return _stream_filter_rows(
+                reader,
+                meta=_file_meta(p),
+                sheets=[sheet_name],
+                active_sheet=sheet_name,
+                row_offset=row_offset,
+                query=query,
+                column_filters=column_filters,
+                lang=lang,
+            )
+    except UnicodeError:
+        return _read_delimited_bytes(
+            p.read_bytes(),
+            _file_meta(p),
+            delimiter=delimiter,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
+
+
+def _read_csv_bytes(
+    raw_bytes: bytes,
+    meta: dict[str, Any],
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    delimiter: str = ",",
+    lang: str = "en",
+) -> dict[str, Any]:
+    return _read_delimited_bytes(
+        raw_bytes,
+        meta,
+        delimiter=delimiter,
+        row_offset=row_offset,
+        query=query,
+        column_filters=column_filters,
+        lang=lang,
+    )
+
+
+def _read_csv(
+    p: Path,
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    delimiter: str = ",",
+    lang: str = "en",
+) -> dict[str, Any]:
+    return _read_delimited(
+        p,
+        delimiter=delimiter,
+        row_offset=row_offset,
+        query=query,
+        column_filters=column_filters,
+        lang=lang,
+    )
+
+
+def _read_xlsx_bytes(
+    raw: bytes,
+    meta: dict[str, Any],
+    sheet: str = "",
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
     wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     try:
         sheets = list(wb.sheetnames)
@@ -1175,33 +1507,28 @@ def _read_xlsx_bytes(raw: bytes, meta: dict[str, Any], sheet: str = "", row_offs
             raise ValueError(_tr(lang, "Excel 工作簿不包含任何工作表。", "This Excel workbook contains no sheets."))
         active = sheet if sheet in sheets else sheets[0]
         ws = wb[active]
-        start = max(0, int(row_offset or 0))
-        end = start + CSV_PAGE_ROWS
-        rows: list[list[str]] = []
-        total_rows = 0
-        max_cols = 0
-        for idx, row in enumerate(ws.iter_rows(values_only=True)):
-            total_rows = idx + 1
-            if start <= idx < end:
-                vals = ["" if v is None else str(v) for v in row[:100]]
-                max_cols = max(max_cols, len(vals))
-                rows.append(vals)
-        return {
-            "kind": "spreadsheet",
-            **meta,
-            "sheets": sheets,
-            "activeSheet": active,
-            "rows": rows,
-            "rowOffset": start,
-            "pageSize": CSV_PAGE_ROWS,
-            "totalRows": total_rows,
-            "maxCols": max_cols,
-        }
+        return _stream_filter_rows(
+            ws.iter_rows(values_only=True),
+            meta=meta,
+            sheets=sheets,
+            active_sheet=active,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     finally:
         wb.close()
 
 
-def _read_xlsx(p: Path, sheet: str = "", row_offset: int = 0, lang: str = "en") -> dict[str, Any]:
+def _read_xlsx(
+    p: Path,
+    sheet: str = "",
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
     wb = openpyxl.load_workbook(str(p), read_only=True, data_only=True)
     try:
         sheets = list(wb.sheetnames)
@@ -1209,30 +1536,59 @@ def _read_xlsx(p: Path, sheet: str = "", row_offset: int = 0, lang: str = "en") 
             raise ValueError(_tr(lang, "Excel 工作簿不包含任何工作表。", "This Excel workbook contains no sheets."))
         active = sheet if sheet in sheets else sheets[0]
         ws = wb[active]
-        start = max(0, int(row_offset or 0))
-        end = start + CSV_PAGE_ROWS
-        rows: list[list[str]] = []
-        total_rows = 0
-        max_cols = 0
-        for idx, row in enumerate(ws.iter_rows(values_only=True)):
-            total_rows = idx + 1
-            if start <= idx < end:
-                vals = ["" if v is None else str(v) for v in row[:100]]
-                max_cols = max(max_cols, len(vals))
-                rows.append(vals)
-        return {
-            "kind": "spreadsheet",
-            **_file_meta(p),
-            "sheets": sheets,
-            "activeSheet": active,
-            "rows": rows,
-            "rowOffset": start,
-            "pageSize": CSV_PAGE_ROWS,
-            "totalRows": total_rows,
-            "maxCols": max_cols,
-        }
+        return _stream_filter_rows(
+            ws.iter_rows(values_only=True),
+            meta=_file_meta(p),
+            sheets=sheets,
+            active_sheet=active,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     finally:
         wb.close()
+
+
+def _render_text_markup_bytes(
+    raw: bytes,
+    meta: dict[str, Any],
+    kind: str,
+    max_chars: int,
+    lang: str = "en",
+) -> dict[str, Any]:
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"文本文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"Text file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    text = _decode_text_bytes(raw)
+    return {
+        "kind": kind,
+        **meta,
+        "source": text[:max_chars],
+        "truncated": len(text) > max_chars,
+        "lineCount": text.count("\n") + (1 if text else 0),
+    }
+
+
+def _render_text_markup_file(
+    p: Path,
+    kind: str,
+    max_chars: int,
+    lang: str = "en",
+) -> dict[str, Any]:
+    st_size = p.stat().st_size
+    if st_size > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"文本文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"Text file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    return _render_text_markup_bytes(p.read_bytes(), _file_meta(p), kind=kind, max_chars=max_chars, lang=lang)
 
 
 def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
@@ -1355,6 +1711,21 @@ def _render_image(p: Path, lang: str = "en") -> dict[str, Any]:
     return _render_image_bytes(p.read_bytes(), _file_meta(p), p.suffix.lower(), lang=lang)
 
 
+def _ext_to_kind(ext: str) -> str:
+    low = str(ext or "").lower()
+    if low in IMAGE_EXTS:
+        return "image"
+    if low in {".xlsx", ".csv", ".tsv"}:
+        return "spreadsheet"
+    if low in MARKDOWN_EXTS:
+        return "markdown"
+    if low in HTML_EXTS:
+        return "html"
+    if low in MERMAID_EXTS:
+        return "mermaid"
+    return low.lstrip(".")
+
+
 def _load_blob_payload(
     name: str,
     raw: bytes,
@@ -1363,6 +1734,8 @@ def _load_blob_payload(
     zoom: float = 1.5,
     sheet: str = "",
     row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
     ext = Path(str(name or "")).suffix.lower()
@@ -1380,13 +1753,43 @@ def _load_blob_payload(
     if ext == ".docx":
         return _render_docx_bytes(raw, meta, lang=lang)
     if ext == ".xlsx":
-        return _read_xlsx_bytes(raw, meta, sheet=sheet, row_offset=row_offset, lang=lang)
+        return _read_xlsx_bytes(
+            raw,
+            meta,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     if ext == ".csv":
-        return _read_delimited_bytes(raw, meta, delimiter=",", row_offset=row_offset, lang=lang)
+        return _read_csv_bytes(
+            raw,
+            meta,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            delimiter=",",
+            lang=lang,
+        )
     if ext == ".tsv":
-        return _read_delimited_bytes(raw, meta, delimiter="\t", row_offset=row_offset, lang=lang)
+        return _read_delimited_bytes(
+            raw,
+            meta,
+            delimiter="\t",
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     if ext == ".pptx":
         return _render_pptx_bytes(raw, meta)
+    if ext in MARKDOWN_EXTS:
+        return _render_text_markup_bytes(raw, meta, kind="markdown", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
+    if ext in HTML_EXTS:
+        return _render_text_markup_bytes(raw, meta, kind="html", max_chars=MAX_HTML_SOURCE_CHARS, lang=lang)
+    if ext in MERMAID_EXTS:
+        return _render_text_markup_bytes(raw, meta, kind="mermaid", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
 
 
@@ -1396,6 +1799,8 @@ def _load_doc_payload(
     zoom: float = 1.5,
     sheet: str = "",
     row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
     if not p.exists() or not p.is_file():
@@ -1414,13 +1819,40 @@ def _load_doc_payload(
     if ext == ".docx":
         return _render_docx(p, lang=lang)
     if ext == ".xlsx":
-        return _read_xlsx(p, sheet=sheet, row_offset=row_offset, lang=lang)
+        return _read_xlsx(
+            p,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     if ext == ".csv":
-        return _read_delimited(p, delimiter=",", row_offset=row_offset, lang=lang)
+        return _read_csv(
+            p,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            delimiter=",",
+            lang=lang,
+        )
     if ext == ".tsv":
-        return _read_delimited(p, delimiter="\t", row_offset=row_offset, lang=lang)
+        return _read_delimited(
+            p,
+            delimiter="\t",
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     if ext == ".pptx":
         return _render_pptx(p)
+    if ext in MARKDOWN_EXTS:
+        return _render_text_markup_file(p, kind="markdown", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
+    if ext in HTML_EXTS:
+        return _render_text_markup_file(p, kind="html", max_chars=MAX_HTML_SOURCE_CHARS, lang=lang)
+    if ext in MERMAID_EXTS:
+        return _render_text_markup_file(p, kind="mermaid", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
 
 
@@ -1452,7 +1884,7 @@ def app_html() -> str:
 @mcp.tool(
     name="open_document",
     title="Doc & Image Viewer",
-    description="Open and preview local images (.svg rendered as graphics by default, .png/.jpg/.webp/.gif/.bmp/.ico/.tiff), PDF (.pdf), Word (.docx), Excel (.xlsx/.csv/.tsv), or PPT (.pptx) files inline in Antigravity chat and sync the active viewer panel. Defaults to files associated with the current conversation.",
+    description="Open and preview local images (.svg rendered as graphics by default, .png/.jpg/.webp/.gif/.bmp/.ico/.tiff), PDF (.pdf), Word (.docx), Excel (.xlsx/.csv/.tsv with search and column filtering), PPT (.pptx), Markdown (.md/.markdown with offline Mermaid), HTML (.html/.htm sandboxed), or Mermaid (.mmd/.mermaid) files inline in Antigravity chat and sync the active viewer panel. Defaults to files associated with the current conversation.",
     meta=INLINE_META,
 )
 def open_document(
@@ -1462,6 +1894,8 @@ def open_document(
     conversation_id: str = "",
     scope: str = "",
     lang: str = "",
+    query: str = "",
+    column_filters: dict[str, str] | None = None,
 ) -> types.CallToolResult:
     state = _load_state()
     eff_lang = _resolve_lang(lang, state)
@@ -1545,10 +1979,22 @@ def open_document(
                     rendered["pageText"] = rendered["pageText"][:20_000]
                     needs_full_load = True
                 doc_data = rendered
+            elif ext in {".xlsx", ".csv", ".tsv"} and (str(query or "").strip() or _normalize_column_filters(column_filters)):
+                rendered = _load_doc_payload(
+                    target,
+                    page=effective_page,
+                    sheet="",
+                    row_offset=0,
+                    query=query,
+                    column_filters=column_filters,
+                    lang=eff_lang,
+                )
+                doc_data = rendered
+                needs_full_load = False
             else:
                 meta = _file_meta(target)
                 doc_data = {
-                    "kind": "spreadsheet" if ext in {".xlsx", ".csv", ".tsv"} else ext.lstrip("."),
+                    "kind": _ext_to_kind(ext),
                     **meta,
                     "deferred": True,
                 }
@@ -1605,6 +2051,8 @@ def open_viewer(
     conversation_id: str = "",
     scope: str = "",
     lang: str = "",
+    query: str = "",
+    column_filters: dict[str, str] | None = None,
 ) -> types.CallToolResult:
     return open_document(
         path=path,
@@ -1613,6 +2061,8 @@ def open_viewer(
         conversation_id=conversation_id,
         scope=scope,
         lang=lang,
+        query=query,
+        column_filters=column_filters,
     )
 
 
@@ -1637,7 +2087,7 @@ def app_list_conversations(workspace: str = "") -> types.CallToolResult:
 @mcp.tool(
     name="app_list_docs",
     title="List conversation or workspace documents",
-    description="List supported image, PDF, Word, Excel, CSV, TSV, and PPT files in a conversation or workspace directory.",
+    description="List supported image, PDF, Word, Excel, CSV, TSV, PPT, Markdown, HTML, and Mermaid files in a conversation or workspace directory.",
     meta=APP_ONLY_META,
 )
 def app_list_docs(workspace: str = "", conversation_id: str = "", scope: str = "", lang: str = "") -> types.CallToolResult:
@@ -1678,7 +2128,7 @@ def app_list_docs(workspace: str = "", conversation_id: str = "", scope: str = "
 @mcp.tool(
     name="app_load_doc",
     title="Load document content",
-    description="Render and return a PDF page, Word document, spreadsheet slice, image, or PPT presentation.",
+    description="Render and return a PDF page, Word document, spreadsheet slice (with optional search and column filters), image, PPT presentation, Markdown, HTML, or Mermaid file.",
     meta=APP_ONLY_META,
 )
 def app_load_doc(
@@ -1687,6 +2137,8 @@ def app_load_doc(
     zoom: float = 1.5,
     sheet: str = "",
     row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, str] | None = None,
     lang: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
@@ -1695,7 +2147,16 @@ def app_load_doc(
         p = _normalize_local_path(path, base_dir=ws)
         if p is None:
             return _err_result(_tr(eff_lang, "请提供有效的文件路径。", "Please provide a valid file path."))
-        payload = _load_doc_payload(p, page=page, zoom=zoom, sheet=sheet, row_offset=row_offset, lang=eff_lang)
+        payload = _load_doc_payload(
+            p,
+            page=page,
+            zoom=zoom,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=eff_lang,
+        )
         _record_recent(file_path=p)
         return _ok_result(f"loaded {p.name}", {"ok": True, "document": payload})
     except Exception as exc:
@@ -1836,7 +2297,7 @@ def app_put_blob_chunk(
 @mcp.tool(
     name="app_load_blob",
     title="Load document from memory blob",
-    description="Render a PDF, image, or Office document from the in-memory cache or base64 data.",
+    description="Render a PDF, image, Office, Markdown, HTML, or Mermaid document from the in-memory cache or base64 data (with optional spreadsheet search and column filters).",
     meta=APP_ONLY_META,
 )
 def app_load_blob(
@@ -1847,6 +2308,8 @@ def app_load_blob(
     zoom: float = 1.5,
     sheet: str = "",
     row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, str] | None = None,
     lang: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
@@ -1892,6 +2355,8 @@ def app_load_blob(
             zoom=zoom,
             sheet=sheet,
             row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
             lang=eff_lang,
         )
         payload["blobKey"] = key
