@@ -4,7 +4,7 @@
   <p><strong>在 Antigravity 内快速、本地、100% 离线预览图片、PDF、Office 及常见技术文档。</strong></p>
 
   <p>
-    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.0-2563eb?style=flat-square" alt="Version v1.6.0" /></a>
+    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.1-2563eb?style=flat-square" alt="Version v1.6.1" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/formats-34-0f766e?style=flat-square" alt="34 Formats" />
@@ -72,7 +72,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 ### 方式二：Release 压缩包
 
-前往 [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) 下载 `doc-viewer-v1.6.0.zip`，解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`），确保最终存在 `.../plugins/doc-viewer/plugin.json`。
+前往 [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) 下载 `doc-viewer-v1.6.1.zip`，解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`），确保最终存在 `.../plugins/doc-viewer/plugin.json`。
 
 > 重启 Antigravity 或刷新插件列表即可加载 **Doc & Image Viewer**。首次启动若缺少 Python 依赖，插件会自动在 `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` 创建独立环境并安装，不污染全局 Python。
 
@@ -114,6 +114,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 | **`←` / `→`** | 翻页、切换幻灯片或图片（焦点不在输入框内时生效） |
 | **`PageUp` / `PageDown` / `Home` / `End`** | 单页模式下翻页或跳至首/末页 |
 | **拖动 / 双击分栏分隔线** | 调节文件列表宽度（`150px–760px`，自动保存）；双击恢复默认 `268px` |
+| **顶部 `▴` / `▾` 小箭头** | 一键收起或展开顶部工具栏以释放窄面板阅读高度（按 `Ctrl+F` 自动展开） |
 
 ## 技术细节与披露
 

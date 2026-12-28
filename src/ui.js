@@ -1,4 +1,4 @@
-/* Doc & Image Viewer UI (v1.6.0) — Bilingual (Auto / zh-CN / en) */
+/* Doc & Image Viewer UI (v1.6.1) — Bilingual (Auto / zh-CN / en) */
 const IMAGE_EXTS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tif"]);
 const LEGACY_OFFICE_EXTS = new Set(["doc", "xls", "ppt", "wps", "dps", "et", "odt", "ods"]);
 const OFFICE_EXTS = new Set(["docx", "xlsx", "csv", "tsv", "pptx", ...LEGACY_OFFICE_EXTS]);
@@ -498,7 +498,7 @@ const I18N = {
 };
 
 const ue = typeof window < "u" && window.sidecar && typeof window.sidecar.fetch == "function" ? window.sidecar : null;
-const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.0" }, {});
+const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.1" }, {});
 
 const m = {
   isSidecar: !!ue,

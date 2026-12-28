@@ -4,7 +4,7 @@
   <p><strong>Fast, local, 100% offline preview for images, PDFs, Office files, and technical docs inside Antigravity.</strong></p>
 
   <p>
-    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.0-2563eb?style=flat-square" alt="Version v1.6.0" /></a>
+    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.1-2563eb?style=flat-square" alt="Version v1.6.1" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/formats-34-0f766e?style=flat-square" alt="34 Formats" />
@@ -72,7 +72,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 ### Option 2: Release Archive
 
-Download `doc-viewer-v1.6.0.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
+Download `doc-viewer-v1.6.1.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
 
 > Restart Antigravity or refresh your plugins list to load **Doc & Image Viewer**. On first run, missing Python dependencies are automatically installed into an isolated virtual environment at `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` (your global Python is untouched).
 
@@ -114,6 +114,7 @@ Download `doc-viewer-v1.6.0.zip` from [Releases](https://github.com/LeoSU12138/a
 | **`←` / `→`** | Flip pages, slides, or images (when focus is outside inputs) |
 | **`PageUp` / `PageDown` / `Home` / `End`** | Navigate pages in single-page mode |
 | **Drag / Double-click split divider** | Resize file list (`150px–760px`, persisted automatically); double-click resets to `268px` |
+| **Top bar `▴` / `▾` tab** | Collapse or expand the top toolbar to maximize reading height in narrow panes (`Ctrl+F` auto-expands) |
 
 ## Details
 
