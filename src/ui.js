@@ -60,6 +60,8 @@ const I18N = {
     sidebarWorkspaceTitle: "项目文件",
     hideSidebar: "收起",
     showSidebar: "文件栏",
+    collapseTopBar: "收起顶部工具栏",
+    expandTopBar: "展开顶部工具栏",
     scopeChat: "💬 本对话",
     scopeWorkspace: "📁 整个项目",
     refreshTooltip: "刷新文件列表",
@@ -282,6 +284,8 @@ const I18N = {
     sidebarWorkspaceTitle: "Workspace Files",
     hideSidebar: "Hide",
     showSidebar: "Files",
+    collapseTopBar: "Collapse top toolbar",
+    expandTopBar: "Expand top toolbar",
     scopeChat: "💬 This Chat",
     scopeWorkspace: "📁 Workspace",
     refreshTooltip: "Refresh file list",
@@ -512,6 +516,7 @@ const m = {
   cat: "all",
   search: "",
   sidebarOpen: true,
+  chromeCollapsed: false,
   sidebarWidth: 268,
   langPref: "auto",
   hostLocale: "",
@@ -1034,6 +1039,7 @@ async function requestOfficeLayoutUpgrade() {
   renderToolbar();
   renderSubbar();
   renderBanner();
+  renderChromeToggle();
   renderPdfSearchHitBar();
   renderViewport();
   if (wasPptx && m.doc.page > 1) {
@@ -2690,6 +2696,16 @@ const toolbarEl = el("header", { className: "dv-toolbar" });
 const progressBarEl = el("div", { className: "dv-progress-bar" });
 const subbarEl = el("div", { className: "dv-subbar hidden" });
 const bannerEl = el("div", { className: "dv-banner dv-banner-info" });
+const chromeToggleBtnEl = el("button", {
+  type: "button",
+  className: "dv-chrome-toggle",
+  textContent: "▴",
+  onClick: () => {
+    m.chromeCollapsed = !m.chromeCollapsed;
+    renderChromeToggle();
+  },
+});
+const chromeToggleAnchorEl = el("div", { className: "dv-chrome-toggle-anchor" }, [chromeToggleBtnEl]);
 const pdfSearchHitBarEl = el("div", { className: "dv-pdf-search-hit-bar hidden" });
 const viewportEl = el("div", { className: "dv-viewport" });
 
@@ -2750,8 +2766,19 @@ function applySw() {
   });
 })();
 
-mainEl.append(toolbarEl, progressBarEl, subbarEl, bannerEl, pdfSearchHitBarEl, viewportEl);
+mainEl.append(toolbarEl, progressBarEl, subbarEl, bannerEl, chromeToggleAnchorEl, pdfSearchHitBarEl, viewportEl);
 appRoot.append(sidebarEl, dvResizer, mainEl);
+
+function renderChromeToggle() {
+  const tr = T();
+  const collapsed = !!m.chromeCollapsed;
+  mainEl.classList.toggle("dv-chrome-collapsed", collapsed);
+  chromeToggleBtnEl.textContent = collapsed ? "▾" : "▴";
+  const label = collapsed ? tr.expandTopBar : tr.collapseTopBar;
+  chromeToggleBtnEl.title = label;
+  chromeToggleBtnEl.setAttribute("aria-label", label);
+  chromeToggleBtnEl.setAttribute("aria-expanded", String(!collapsed));
+}
 
 function renderProgressBar() {
   const active = !!(m.loading || m.officeLayoutLoading || m.texCompiling);
@@ -4957,6 +4984,10 @@ function resetActiveZoom() {
           : doc.kind === "json" ? "json-search"
             : doc.kind === "jsonl" ? "jsonl-query" : "";
       if (focusKey) {
+        if (m.chromeCollapsed) {
+          m.chromeCollapsed = false;
+          renderChromeToggle();
+        }
         const inp = document.querySelector(`[data-dv-focus-key="${focusKey}"]`);
         if (inp) {
           ev.preventDefault();
@@ -5108,6 +5139,7 @@ function renderAll() {
   renderToolbar();
   renderSubbar();
   renderBanner();
+  renderChromeToggle();
   renderPdfSearchHitBar();
   renderViewport();
 }

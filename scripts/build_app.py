@@ -895,6 +895,63 @@ V150_CSS = f"""{CSS_START_MARKER}
     flex: 1 1 auto;
     min-width: 0;
   }}
+
+  /* Collapsible top chrome pull-tab */
+  .dv-main.dv-chrome-collapsed > .dv-toolbar,
+  .dv-main.dv-chrome-collapsed > .dv-subbar,
+  .dv-main.dv-chrome-collapsed > .dv-banner {{
+    display: none !important;
+  }}
+  .dv-main.dv-chrome-collapsed > .dv-banner.dv-banner-error.show {{
+    display: block !important;
+  }}
+  .dv-chrome-toggle-anchor {{
+    position: relative;
+    height: 0;
+    flex-shrink: 0;
+    display: flex;
+    justify-content: center;
+    overflow: visible;
+    z-index: 25;
+    pointer-events: none;
+  }}
+  .dv-chrome-toggle {{
+    pointer-events: auto;
+    position: relative;
+    top: -1px;
+    width: 44px;
+    height: 15px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    line-height: 1;
+    color: var(--dv-fg-sec);
+    background: var(--dv-bg);
+    border: 1px solid var(--dv-border);
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    cursor: pointer;
+    opacity: 0.82;
+    transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }}
+  .dv-chrome-toggle:hover,
+  .dv-chrome-toggle:focus-visible {{
+    opacity: 1;
+    background: var(--dv-bg-ter);
+    color: var(--dv-fg);
+    outline: none;
+  }}
+  .dv-main.dv-chrome-collapsed .dv-chrome-toggle {{
+    opacity: 0.72;
+    top: 0;
+  }}
+  .dv-main.dv-chrome-collapsed .dv-chrome-toggle:hover,
+  .dv-main.dv-chrome-collapsed .dv-chrome-toggle:focus-visible {{
+    opacity: 1;
+  }}
 {CSS_END_MARKER}
 """
 
