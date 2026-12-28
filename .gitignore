@@ -6,3 +6,7 @@ venv/
 Thumbs.db
 *.zip
 .agy-install.json
+_agent/
+_dv_*
+*.tmp
+*.bak

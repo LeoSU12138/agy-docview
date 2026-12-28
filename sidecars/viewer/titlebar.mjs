@@ -413,6 +413,7 @@ function connectCdp(rawUrl) {
 
     const socket = new WebSocket(url.href);
     const pending = new Map();
+    const listeners = new Set();
     let sequence = 0;
     const connectTimer = setTimeout(() => {
       socket.close();
@@ -429,10 +430,18 @@ function connectCdp(rawUrl) {
         entry.reject(new Error('本机调试接口已断开'));
       }
       pending.clear();
+      listeners.clear();
     });
     socket.addEventListener('message', event => {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
+      if (message.id == null && message.method) {
+        const params = message.params || {};
+        for (const fn of [...listeners]) {
+          try { fn(message.method, params); } catch {}
+        }
+        return;
+      }
       const entry = pending.get(message.id);
       if (!entry) return;
       clearTimeout(entry.timer);
@@ -444,6 +453,11 @@ function connectCdp(rawUrl) {
       clearTimeout(connectTimer);
       resolve({
         socket,
+        onEvent(fn) {
+          if (typeof fn !== 'function') return () => {};
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
         send(method, params = {}) {
           if (socket.readyState !== WebSocket.OPEN) {
             return Promise.reject(new Error('本机调试接口已断开'));
@@ -469,8 +483,10 @@ export function startTitlebarIntegration({ logger = console } = {}) {
   let ticking = false;
   let lastError = '';
   let lastSidecarUrl = '';
+  let currentSidecarUrl = '';
   const clients = new Map();
   const connecting = new Set();
+  const reinjectTimers = new Map();
 
   const reportError = error => {
     const message = String(error?.message || error);
@@ -479,7 +495,44 @@ export function startTitlebarIntegration({ logger = console } = {}) {
     logger.error(`[doc-viewer titlebar] ${message}`);
   };
 
+  const clearReinjectTimer = id => {
+    const pendingTimer = reinjectTimers.get(id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      reinjectTimers.delete(id);
+    }
+  };
+
+  const ensureInjected = async (client, sidecarUrl) => {
+    if (stopped || !client || client.socket?.readyState !== WebSocket.OPEN) return;
+    const urlLiteral = JSON.stringify(typeof sidecarUrl === 'string' ? sidecarUrl : '');
+    try {
+      const check = await client.send('Runtime.evaluate', {
+        expression: `(() => { const api = globalThis.__docViewerTitlebar; if (!api || api.version !== '6') return false; const nextUrl = ${urlLiteral}; if (nextUrl) api.setSidecarUrl?.(nextUrl); api.sync?.(); return true; })()`,
+        returnByValue: true,
+      });
+      if (stopped || check?.result?.value === true) return;
+      if (check?.exceptionDetails) return;
+      await client.send('Runtime.evaluate', {
+        expression: rendererSource(sidecarUrl),
+        returnByValue: true,
+      });
+    } catch {}
+  };
+
+  const scheduleEnsure = (id, client) => {
+    if (stopped) return;
+    clearReinjectTimer(id);
+    const t = setTimeout(() => {
+      reinjectTimers.delete(id);
+      if (stopped || clients.get(id) !== client) return;
+      void ensureInjected(client, currentSidecarUrl);
+    }, 80);
+    reinjectTimers.set(id, t);
+  };
+
   const detach = async (id, dispose = true) => {
+    clearReinjectTimer(id);
     const client = clients.get(id);
     if (!client) return;
     clients.delete(id);
@@ -505,7 +558,16 @@ export function startTitlebarIntegration({ logger = console } = {}) {
         return;
       }
       clients.set(target.id, client);
-      client.socket.addEventListener('close', () => clients.delete(target.id));
+      client.socket.addEventListener('close', () => {
+        clearReinjectTimer(target.id);
+        if (clients.get(target.id) === client) clients.delete(target.id);
+      });
+      client.onEvent((method, params) => {
+        if (method === 'Page.loadEventFired' || (method === 'Page.frameNavigated' && !params?.frame?.parentId)) {
+          scheduleEnsure(target.id, client);
+        }
+      });
+      await client.send('Page.enable').catch(() => {});
       const source = rendererSource(sidecarUrl);
       await client.send('Page.addScriptToEvaluateOnNewDocument', { source });
       const result = await client.send('Runtime.evaluate', {
@@ -515,6 +577,7 @@ export function startTitlebarIntegration({ logger = console } = {}) {
       if (result?.exceptionDetails) throw new Error('标题栏脚本执行失败');
       lastError = '';
     } catch (error) {
+      clearReinjectTimer(target.id);
       if (client) {
         clients.delete(target.id);
         try { client.socket.close(); } catch {}
@@ -530,11 +593,17 @@ export function startTitlebarIntegration({ logger = console } = {}) {
     const targets = await listTargets(port);
     const hubs = targets.filter(isAntigravityTarget);
     const sidecarUrl = findSidecarBaseUrl(targets) || buildSidecarBaseUrl();
+    if (sidecarUrl) currentSidecarUrl = sidecarUrl;
     const activeIds = new Set(hubs.map(target => target.id));
     await Promise.all([...clients.keys()].map(id => (
       activeIds.has(id) ? Promise.resolve() : detach(id)
     )));
-    await Promise.all(hubs.map(target => attach(target, sidecarUrl)));
+    const existingIds = new Set(clients.keys());
+    await Promise.all(hubs.map(target => attach(target, currentSidecarUrl)));
+    await Promise.all([...existingIds].map(id => {
+      const client = clients.get(id);
+      return client ? ensureInjected(client, currentSidecarUrl) : Promise.resolve();
+    }));
     if (sidecarUrl && sidecarUrl !== lastSidecarUrl) {
       lastSidecarUrl = sidecarUrl;
       const expression = `globalThis.__docViewerTitlebar?.setSidecarUrl?.(${JSON.stringify(sidecarUrl)})`;
@@ -562,6 +631,8 @@ export function startTitlebarIntegration({ logger = console } = {}) {
   return () => {
     stopped = true;
     if (timer) clearTimeout(timer);
+    for (const t of reinjectTimers.values()) clearTimeout(t);
+    reinjectTimers.clear();
     for (const id of [...clients.keys()]) void detach(id);
   };
 }

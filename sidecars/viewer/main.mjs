@@ -30,10 +30,21 @@ const ALLOWED_TOOLS = new Set([
   'app_load_blob',
   'app_resolve_local_file',
   'app_get_pdf_batch',
+  'app_get_mermaid_js',
+  'app_compile_latex',
+  'app_search_pdf',
   'app_open_in_system',
   'app_save_prefs',
   'app_check_sync',
 ]);
+
+const LONG_TIMEOUT_TOOLS = new Set([
+  'app_load_doc',
+  'app_load_blob',
+  'app_compile_latex',
+]);
+
+let cachedAppHtml = { mtimeMs: -1, text: '' };
 
 async function loadSidecarSdk() {
   try {
@@ -141,10 +152,11 @@ function callWorker(tool, args = {}) {
       return;
     }
     const id = nextReqId++;
+    const timeoutMs = LONG_TIMEOUT_TOOLS.has(tool) ? 95000 : 30000;
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Tool timed out: ${tool}`));
-    }, 30000);
+    }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
 
     try {
@@ -236,8 +248,19 @@ const { SidecarApp, Response } = await loadSidecarSdk();
 const app = new SidecarApp();
 
 app.page('/', () => {
-  const html = readFileSync(APP_HTML_PATH, 'utf8');
-  return new Response(injectPreload(html), {
+  let html = '';
+  try {
+    const mtimeMs = statSync(APP_HTML_PATH).mtimeMs || 0;
+    if (cachedAppHtml.mtimeMs === mtimeMs && cachedAppHtml.text) {
+      html = cachedAppHtml.text;
+    } else {
+      html = injectPreload(readFileSync(APP_HTML_PATH, 'utf8'));
+      cachedAppHtml = { mtimeMs, text: html };
+    }
+  } catch {
+    html = injectPreload(readFileSync(APP_HTML_PATH, 'utf8'));
+  }
+  return new Response(html, {
     contentType: 'text/html; charset=utf-8',
     headers: {
       'Cache-Control': 'no-store',
@@ -281,3 +304,6 @@ process.on('exit', () => {
 await app.run();
 stopTitlebar = startTitlebarIntegration();
 writeAliveMarker();
+setImmediate(() => {
+  try { ensureWorker(); } catch {}
+});

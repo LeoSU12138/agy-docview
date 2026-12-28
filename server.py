@@ -2,37 +2,90 @@
 
 from __future__ import annotations
 
+import atexit
 import base64
+import concurrent.futures
 import csv
 import ctypes
+import hashlib
 import io
 import json
 import locale
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import OrderedDict, deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-import mammoth
-import mcp.types as types
-import openpyxl
-import pymupdf
-from docx import Document as DocxDocument
-from mcp.server import MCPServer
-from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE
+_IS_WORKER_MODE = "--worker" in sys.argv[1:]
+if _IS_WORKER_MODE:
+    types = None  # type: ignore[assignment]
+    MCPServer = None  # type: ignore[assignment]
+
+    class _WorkerResult:
+        __slots__ = ("content", "structuredContent", "isError")
+
+        def __init__(self, structured: dict[str, Any], is_error: bool = False) -> None:
+            self.content: list[Any] = []
+            self.structuredContent = structured
+            self.isError = is_error
+
+    class _WorkerMCP:
+        def __init__(self, _name: str) -> None:
+            self.name = _name
+
+        def tool(self, *args: Any, **kwargs: Any) -> Any:
+            return lambda fn: fn
+
+        def resource(self, *args: Any, **kwargs: Any) -> Any:
+            return lambda fn: fn
+else:
+    import mcp.types as types
+    from mcp.server import MCPServer
+
+
+def _get_pymupdf() -> Any:
+    import pymupdf
+    return pymupdf
+
+
+def _get_mammoth() -> Any:
+    import mammoth
+    return mammoth
+
+
+def _get_openpyxl() -> Any:
+    import openpyxl
+    return openpyxl
+
+
+def _get_docx_document() -> Any:
+    from docx import Document as DocxDocument
+    return DocxDocument
+
+
+def _get_pptx() -> tuple[Any, Any]:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    return Presentation, MSO_SHAPE_TYPE
 
 PLUGIN_ROOT = Path(__file__).resolve().parent
 APP_HTML_PATH = PLUGIN_ROOT / "app.html"
 STATE_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "doc-viewer"
 STATE_FILE = STATE_DIR / "state.json"
+CACHE_DIR = STATE_DIR / "cache"
+MAX_CACHE_DIR_BYTES = 200 * 1024 * 1024
 APP_DATA_DIR = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or (Path.home() / ".gemini" / "antigravity"))
 BRAIN_DIR = APP_DATA_DIR / "brain"
 CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_~-]{0,127}$")
@@ -74,7 +127,12 @@ MARKDOWN_EXTS = {".md", ".markdown"}
 HTML_EXTS = {".html", ".htm"}
 MERMAID_EXTS = {".mmd", ".mermaid"}
 MARKUP_EXTS = MARKDOWN_EXTS | HTML_EXTS | MERMAID_EXTS
-SUPPORTED_EXTS = OFFICE_DOC_EXTS | IMAGE_EXTS | MARKUP_EXTS
+JSON_EXTS = {".json", ".jsonl"}
+LATEX_EXTS = {".tex", ".ltx"}
+CONVERT_DOC_EXTS = {".doc", ".wps", ".odt", ".ppt", ".dps"}
+CONVERT_SHEET_EXTS = {".xls", ".et", ".ods"}
+CONVERT_EXTS = CONVERT_DOC_EXTS | CONVERT_SHEET_EXTS
+SUPPORTED_EXTS = OFFICE_DOC_EXTS | IMAGE_EXTS | MARKUP_EXTS | JSON_EXTS | LATEX_EXTS | CONVERT_EXTS
 IMAGE_MIME_MAP = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
@@ -88,7 +146,9 @@ IMAGE_MIME_MAP = {
 MAX_LIST_FILES = 300
 MAX_LIST_DEPTH = 4
 CSV_PAGE_ROWS = 200
+JSONL_PAGE_ROWS = 100
 MAX_SPREADSHEET_SCAN_ROWS = 200_000
+MAX_JSONL_SCAN_LINES = 200_000
 MAX_SHEET_COLS = 100
 MAX_OPEN_DOC_IMAGE_URL_LEN = 320_000
 MAX_DOCX_HTML_LEN = 6_000_000
@@ -98,8 +158,32 @@ MAX_PREVIEW_SVG_BYTES = 5 * 1024 * 1024
 MAX_SVG_SOURCE_CHARS = 200_000
 MAX_MARKUP_SOURCE_CHARS = 400_000
 MAX_HTML_SOURCE_CHARS = 1_500_000
+MAX_JSON_SOURCE_CHARS = 1_500_000
+MAX_LATEX_SOURCE_CHARS = 1_000_000
 MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024
 MAX_PPTX_TOTAL_IMAGE_BYTES = 6_000_000
+MAX_COM_CONVERT_BYTES = 80 * 1024 * 1024
+SOFFICE_TIMEOUT_SEC = 60
+OFFICE_COM_TIMEOUT_SEC = 45
+LATEX_TIMEOUT_SEC = 90
+OFFICE_LAYOUT_EXTS = {".pptx", ".docx"}
+EXCEL_COM_EXTS = {".xls", ".et", ".ods"}
+PPT_COM_EXTS = {".pptx", ".ppt", ".dps"}
+WORD_COM_EXTS = {".docx", ".doc", ".wps", ".odt"}
+APP_HTML_RESOLVED = APP_HTML_PATH.resolve(strict=False)
+LATEX_OUTLINE_RE = re.compile(
+    r"\\(part|chapter|section|subsection|subsubsection|paragraph)\*?\s*(?:\[[^\]]*\])?\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}"
+)
+LATEX_OUTLINE_LEVELS = {
+    "part": 1,
+    "chapter": 1,
+    "section": 2,
+    "subsection": 3,
+    "subsubsection": 4,
+    "paragraph": 5,
+}
+LATEX_MATH_ENV_RE = re.compile(r"\\begin\{(?:equation|align|gather|multline|flalign|alignat)\*?\}")
+LATEX_COMPILER_NAMES = ("xelatex", "pdflatex", "lualatex", "tectonic")
 
 SKIP_DIR_NAMES = {
     "node_modules",
@@ -130,8 +214,9 @@ GLOBAL_META: dict[str, Any] = {
         ]
     },
 }
-# Register all 22 supported formats as default file-viewer entrypoints.
-FILE_VIEWER_EXTS = sorted(SUPPORTED_EXTS)
+# Register supported formats as default file-viewer entrypoints, excluding
+# developer text/source formats (.json, .jsonl, .tex, .ltx) so code editors stay default.
+FILE_VIEWER_EXTS = sorted(SUPPORTED_EXTS - JSON_EXTS - LATEX_EXTS)
 FILE_META: dict[str, Any] = {
     "ui": {"resourceUri": APP_URI},
     "com.google.antigravity/ui": {
@@ -152,7 +237,7 @@ MAX_SINGLE_BLOB_BYTES = 12 * 1024 * 1024
 _BLOB_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _BLOB_STAGING: dict[str, dict[str, Any]] = {}
 
-mcp = MCPServer("doc-viewer")
+mcp = _WorkerMCP("doc-viewer") if _IS_WORKER_MODE else MCPServer("doc-viewer")
 
 
 def _normalize_lang_pref(raw: str) -> str:
@@ -379,7 +464,15 @@ def _should_skip_dir(name: str) -> bool:
     return False
 
 
+_WORKSPACE_SCAN_CACHE: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+
+
 def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, Any]]:
+    now = time.time()
+    cache_key = str(workspace).lower()
+    cached = _WORKSPACE_SCAN_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < 15.0 and cached[1] >= limit:
+        return cached[2][:limit]
     found: list[tuple[float, dict[str, Any]]] = []
     if not workspace.is_dir():
         return []
@@ -404,6 +497,11 @@ def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, A
                     st = entry.stat(follow_symlinks=False)
                     full = Path(entry.path)
                     try:
+                        if full.resolve(strict=False) == APP_HTML_RESOLVED:
+                            continue
+                    except Exception:
+                        pass
+                    try:
                         rel = str(full.relative_to(workspace)).replace("\\", "/")
                     except ValueError:
                         rel = str(full).replace("\\", "/")
@@ -426,7 +524,11 @@ def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, A
 
     _walk(workspace, 0)
     found.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in found[:limit]]
+    result = [item[1] for item in found[:limit]]
+    if len(_WORKSPACE_SCAN_CACHE) > 8:
+        _WORKSPACE_SCAN_CACHE.clear()
+    _WORKSPACE_SCAN_CACHE[cache_key] = (now, limit, result)
+    return result
 
 
 def _is_valid_conv_id(cid: str) -> bool:
@@ -440,8 +542,29 @@ def _is_valid_conv_id(cid: str) -> bool:
         return False
 
 
+_APP_HTML_CACHE: dict[str, Any] = {"mtime": -1.0, "text": ""}
+_MERMAID_JS_CACHE: dict[str, Any] = {"mtime": -1.0, "text": ""}
+_LS_CONV_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_TITLE_CACHE: OrderedDict[tuple[str, int, int], tuple[str, bool]] = OrderedDict()
+_CONV_SCAN_CACHE: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+_FILE_HASH_CACHE: OrderedDict[tuple[str, int, int], str] = OrderedDict()
+_FAST_SKIP_TYPE_MARKERS = ('"type":"GENERIC"', '"type": "GENERIC"', '"type":"SYSTEM_MESSAGE"', '"type": "SYSTEM_MESSAGE"')
+
+
+def _normalize_ls_addr(addr: str) -> str:
+    raw = str(addr or "").strip()
+    if raw == "localhost":
+        return "127.0.0.1"
+    if raw.lower().startswith("localhost:"):
+        return "127.0.0.1:" + raw.split(":", 1)[1]
+    return raw
+
+
 def _fetch_ls_conversations(limit: int = 40) -> dict[str, dict[str, Any]]:
-    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    now = time.time()
+    if now - float(_LS_CONV_CACHE["ts"]) < 30.0 and isinstance(_LS_CONV_CACHE["data"], dict):
+        return _LS_CONV_CACHE["data"]
+    addr = _normalize_ls_addr(os.environ.get("ANTIGRAVITY_LS_ADDRESS", ""))
     if not addr:
         return {}
     token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
@@ -457,7 +580,7 @@ def _fetch_ls_conversations(limit: int = 40) -> dict[str, dict[str, Any]]:
     # Bypass local HTTP proxy for localhost Language Server requests.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=1.0) as resp:
+        with opener.open(req, timeout=0.6) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         data = json.loads(raw)
         out: dict[str, dict[str, Any]] = {}
@@ -477,8 +600,12 @@ def _fetch_ls_conversations(limit: int = 40) -> dict[str, dict[str, Any]]:
                 "projectId": str(meta.get("projectId") or "").strip(),
                 "parentConversationId": str(meta.get("parentConversationId") or "").strip(),
             }
+        _LS_CONV_CACHE["ts"] = now
+        _LS_CONV_CACHE["data"] = out
         return out
     except Exception:
+        _LS_CONV_CACHE["ts"] = now
+        _LS_CONV_CACHE["data"] = {}
         return {}
 
 
@@ -491,8 +618,15 @@ def _clean_title(text: str, max_len: int = 42) -> str:
 
 def _extract_transcript_title(transcript_file: Path) -> tuple[str, bool]:
     """Return (title, has_user_request_tag)."""
-    if not transcript_file.is_file():
+    try:
+        st = transcript_file.stat()
+    except OSError:
         return "", False
+    cache_key = (str(transcript_file).lower(), st.st_mtime_ns, st.st_size)
+    cached = _TITLE_CACHE.get(cache_key)
+    if cached is not None:
+        _TITLE_CACHE.move_to_end(cache_key)
+        return cached
     try:
         with transcript_file.open("rb") as f:
             raw = f.read(64 * 1024)
@@ -503,6 +637,7 @@ def _extract_transcript_title(transcript_file: Path) -> tuple[str, bool]:
     fallback_summary_title = ""
     fallback_plain = ""
     has_user_tag = False
+    result: tuple[str, bool] | None = None
 
     for line in text.splitlines():
         line = line.strip()
@@ -524,7 +659,10 @@ def _extract_transcript_title(transcript_file: Path) -> tuple[str, bool]:
                     continue
                 if SLASH_ONLY_RE.match(cleaned) and len(cleaned.split()) == 1:
                     continue
-                return _clean_title(cleaned), True
+                result = (_clean_title(cleaned), True)
+                break
+            if result is not None:
+                break
         if not fallback_summary_title and "<CONTEXT_SUMMARY>" in content:
             sm = CONTEXT_SUMMARY_USER_RE.search(content)
             if sm:
@@ -539,11 +677,18 @@ def _extract_transcript_title(transcript_file: Path) -> tuple[str, bool]:
             if first_line and not (SLASH_ONLY_RE.match(first_line) and len(first_line.split()) == 1):
                 fallback_plain = _clean_title(first_line)
 
-    if fallback_summary_title:
-        return fallback_summary_title, True
-    if has_user_tag:
-        return "", True
-    return fallback_plain, False
+    if result is None:
+        if fallback_summary_title:
+            result = (fallback_summary_title, True)
+        elif has_user_tag:
+            result = ("", True)
+        else:
+            result = (fallback_plain, False)
+    _TITLE_CACHE[cache_key] = result
+    _TITLE_CACHE.move_to_end(cache_key)
+    while len(_TITLE_CACHE) > 128:
+        _TITLE_CACHE.popitem(last=False)
+    return result
 
 
 def _list_conversations(limit: int = 30) -> list[dict[str, Any]]:
@@ -672,6 +817,34 @@ def _scan_conversation_docs(
         return []
 
     eff_lang = "zh-CN" if lang == "zh-CN" else "en"
+    tfile = cdir / ".system_generated" / "logs" / "transcript.jsonl"
+    t_mtime_ns = 0
+    t_size = 0
+    try:
+        tst = tfile.stat()
+        t_mtime_ns = tst.st_mtime_ns
+        t_size = tst.st_size
+    except OSError:
+        pass
+    up_mtime_ns = 0
+    up_dir = cdir / ".user_uploaded"
+    try:
+        if up_dir.is_dir():
+            up_mtime_ns = up_dir.stat().st_mtime_ns
+            for entry in os.scandir(up_dir):
+                try:
+                    up_mtime_ns = max(up_mtime_ns, entry.stat(follow_symlinks=False).st_mtime_ns)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    ws_key = str(workspace.resolve(strict=False)).lower() if workspace is not None else ""
+    scan_cache_key = (conversation_id, t_mtime_ns, t_size, up_mtime_ns, ws_key, eff_lang)
+    cached_docs = _CONV_SCAN_CACHE.get(scan_cache_key)
+    if cached_docs is not None:
+        _CONV_SCAN_CACHE.move_to_end(scan_cache_key)
+        return [dict(x) for x in cached_docs]
+
     role_map = ROLE_LABELS[eff_lang]
     records: dict[str, dict[str, Any]] = {}
 
@@ -709,30 +882,32 @@ def _scan_conversation_docs(
             rp = p
         if _path_is_internal_skip(rp):
             return
+        if rp == APP_HTML_RESOLVED:
+            return
         if rp.suffix.lower() not in SUPPORTED_EXTS:
             return
         if _is_internal_plugin_read(rp, role_key):
+            return
+        key = str(rp).lower()
+        existing = records.get(key)
+        if existing is not None:
+            if priority > existing["rolePriority"]:
+                existing["rolePriority"] = priority
+                existing["roleKey"] = role_key
+            if step > existing["step"]:
+                existing["step"] = step
             return
         try:
             if not rp.is_file():
                 return
         except OSError:
             return
-        key = str(rp).lower()
-        existing = records.get(key)
-        if existing is None:
-            records[key] = {
-                "path": rp,
-                "rolePriority": priority,
-                "roleKey": role_key,
-                "step": step,
-            }
-        else:
-            if priority > existing["rolePriority"]:
-                existing["rolePriority"] = priority
-                existing["roleKey"] = role_key
-            if step > existing["step"]:
-                existing["step"] = step
+        records[key] = {
+            "path": rp,
+            "rolePriority": priority,
+            "roleKey": role_key,
+            "step": step,
+        }
 
     def _record_compiled_sibling(src_path: Path, sib_path: Path, step: int) -> None:
         try:
@@ -812,6 +987,8 @@ def _scan_conversation_docs(
                 for line_no, raw_line in enumerate(f, start=1):
                     raw_line = raw_line.strip()
                     if not raw_line:
+                        continue
+                    if any(mk in raw_line for mk in _FAST_SKIP_TYPE_MARKERS):
                         continue
                     try:
                         obj = json.loads(raw_line)
@@ -936,7 +1113,12 @@ def _scan_conversation_docs(
         items.append(((-rec["rolePriority"], -rec["step"], -st.st_mtime), item))
 
     items.sort(key=lambda x: x[0])
-    return [x[1] for x in items]
+    result = [x[1] for x in items]
+    _CONV_SCAN_CACHE[scan_cache_key] = result
+    _CONV_SCAN_CACHE.move_to_end(scan_cache_key)
+    while len(_CONV_SCAN_CACHE) > 16:
+        _CONV_SCAN_CACHE.popitem(last=False)
+    return [dict(x) for x in result]
 
 
 def _resolve_scope_and_conv(scope: str, conversation_id: str, convs: list[dict[str, Any]]) -> tuple[str, str]:
@@ -1021,40 +1203,55 @@ def _resolve_matching_local_file(
         seen.add(k)
         candidates.append((rp, cid))
 
+    def _check_match(cand: Path, owning_cid: str) -> tuple[Path | None, str]:
+        try:
+            if not cand.is_file():
+                return None, ""
+            st = cand.stat()
+            if exp_size >= 0 and st.st_size != exp_size:
+                return None, ""
+            if exp_head is not None:
+                with cand.open("rb") as f:
+                    actual = f.read(len(exp_head))
+                if actual != exp_head:
+                    return None, ""
+            return cand, owning_cid
+        except OSError:
+            return None, ""
+
+    # Fast path 1: recentFiles (O(1) per file, no directory walk or transcript scan)
+    state = _load_state()
+    for rf in state.get("recentFiles", []) or []:
+        if isinstance(rf, str):
+            _add(_normalize_local_path(rf), "")
+    for cand, owning_cid in candidates:
+        hit = _check_match(cand, owning_cid)
+        if hit[0] is not None:
+            return hit
+
+    # Fast path 2: workspace scan (bounded)
+    if workspace is not None and workspace.is_dir():
+        for item in _scan_docs(workspace):
+            if str(item.get("name") or "").lower() == target_name:
+                _add(_normalize_local_path(str(item.get("path") or "")), "")
+        for cand, owning_cid in candidates:
+            hit = _check_match(cand, owning_cid)
+            if hit[0] is not None:
+                return hit
+
+    # Fallback: scan at most 3 recent conversations
     conv_list = convs if isinstance(convs, list) else []
-    for c in conv_list[:8]:
+    for c in conv_list[:3]:
         cid = str(c.get("id") or "") if isinstance(c, dict) else ""
         if not cid:
             continue
         for item in _scan_conversation_docs(cid, workspace):
             if str(item.get("name") or "").lower() == target_name:
                 _add(_normalize_local_path(str(item.get("path") or "")), cid)
-
-    state = _load_state()
-    for rf in state.get("recentFiles", []) or []:
-        if isinstance(rf, str):
-            _add(_normalize_local_path(rf), "")
-
-    if workspace is not None and workspace.is_dir():
-        for item in _scan_docs(workspace):
-            if str(item.get("name") or "").lower() == target_name:
-                _add(_normalize_local_path(str(item.get("path") or "")), "")
-
-    for cand, owning_cid in candidates:
-        try:
-            if not cand.is_file():
-                continue
-            st = cand.stat()
-            if exp_size >= 0 and st.st_size != exp_size:
-                continue
-            if exp_head is not None:
-                with cand.open("rb") as f:
-                    actual = f.read(len(exp_head))
-                if actual != exp_head:
-                    continue
-            return cand, owning_cid
-        except OSError:
-            continue
+        for cand, owning_cid in candidates:
+            hit = _check_match(cand, owning_cid)
+            if hit[0] is not None:
+                return hit
     return None, ""
 
 
@@ -1088,12 +1285,109 @@ def _file_meta(p: Path) -> dict[str, Any]:
     }
 
 
+MAX_PDF_CACHE_DOCS = 3
+MAX_PDF_CACHE_BYTES = 40 * 1024 * 1024
+MAX_PDF_SINGLE_CACHE_BYTES = 25 * 1024 * 1024
+MAX_PDF_PREFETCH_BYTES = 1_200_000
+_PDF_MEM_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_PDF_CACHE_LOCK = threading.RLock()
+
+
+def _pixmap_to_data_url(pix: Any) -> tuple[str, int]:
+    png_bytes = pix.tobytes("png")
+    if len(png_bytes) > 240_000:
+        try:
+            jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
+            if 0 < len(jpg_bytes) < len(png_bytes) * 0.60:
+                b64 = base64.b64encode(jpg_bytes).decode("ascii")
+                return f"data:image/jpeg;base64,{b64}", len(jpg_bytes)
+        except Exception:
+            pass
+    b64 = base64.b64encode(png_bytes).decode("ascii")
+    return f"data:image/png;base64,{b64}", len(png_bytes)
+
+
+def _evict_pdf_mem_cache(max_docs: int = MAX_PDF_CACHE_DOCS, max_bytes: int = MAX_PDF_CACHE_BYTES) -> None:
+    while len(_PDF_MEM_CACHE) > max_docs:
+        _, evicted = _PDF_MEM_CACHE.popitem(last=False)
+        try:
+            evicted["doc"].close()
+        except Exception:
+            pass
+    total = sum(int(v.get("bytes", 0)) for v in _PDF_MEM_CACHE.values())
+    while len(_PDF_MEM_CACHE) > 1 and total > max_bytes:
+        _, evicted = _PDF_MEM_CACHE.popitem(last=False)
+        total -= int(evicted.get("bytes", 0))
+        try:
+            evicted["doc"].close()
+        except Exception:
+            pass
+
+
+def _with_pdf_doc(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    blob_key: str,
+    fn: Any,
+) -> Any:
+    pymupdf = _get_pymupdf()
+    with _PDF_CACHE_LOCK:
+        cache_key: tuple[Any, ...] | None = None
+        doc: Any = None
+        temp_doc = False
+        if src_path is not None:
+            st = src_path.stat()
+            if st.st_size <= MAX_PDF_SINGLE_CACHE_BYTES:
+                cache_key = ("file", str(src_path).lower(), st.st_mtime_ns, st.st_size)
+                entry = _PDF_MEM_CACHE.get(cache_key)
+                if entry is not None:
+                    _PDF_MEM_CACHE.move_to_end(cache_key)
+                    doc = entry["doc"]
+                else:
+                    # Open from memory stream so Windows never locks the source PDF file.
+                    data = raw_bytes if raw_bytes is not None else src_path.read_bytes()
+                    doc = pymupdf.open(stream=data, filetype="pdf")
+                    _PDF_MEM_CACHE[cache_key] = {"doc": doc, "bytes": len(data)}
+                    _PDF_MEM_CACHE.move_to_end(cache_key)
+                    _evict_pdf_mem_cache()
+            else:
+                doc = pymupdf.open(str(src_path))
+                temp_doc = True
+        elif raw_bytes is not None:
+            if blob_key and len(raw_bytes) <= MAX_PDF_SINGLE_CACHE_BYTES:
+                cache_key = ("blob", str(blob_key), len(raw_bytes))
+                entry = _PDF_MEM_CACHE.get(cache_key)
+                if entry is not None:
+                    _PDF_MEM_CACHE.move_to_end(cache_key)
+                    doc = entry["doc"]
+                else:
+                    doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+                    _PDF_MEM_CACHE[cache_key] = {"doc": doc, "bytes": len(raw_bytes)}
+                    _PDF_MEM_CACHE.move_to_end(cache_key)
+                    _evict_pdf_mem_cache()
+            else:
+                doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+                temp_doc = True
+        else:
+            raise ValueError("Missing PDF source")
+
+        try:
+            return fn(doc)
+        finally:
+            if temp_doc and doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+
+
 def _render_pdf_doc(
     doc: Any,
     meta: dict[str, Any],
     page: int = 1,
     zoom: float = 1.5,
     include_toc: bool = True,
+    prefetch_extra: int = 0,
     lang: str = "en",
 ) -> dict[str, Any]:
     clamped_zoom = max(0.5, min(3.0, float(zoom or 1.5)))
@@ -1102,10 +1396,15 @@ def _render_pdf_doc(
         raise ValueError(_tr(lang, "PDF 文件不包含任何页面。", "This PDF file contains no pages."))
     idx = max(0, min(page_count - 1, int(page or 1) - 1))
     pg = doc[idx]
-    pix = pg.get_pixmap(matrix=pymupdf.Matrix(clamped_zoom, clamped_zoom), alpha=False)
-    png_bytes = pix.tobytes("png")
-    b64 = base64.b64encode(png_bytes).decode("ascii")
+    pymupdf = _get_pymupdf()
+    mat = pymupdf.Matrix(clamped_zoom, clamped_zoom)
+    pix = pg.get_pixmap(matrix=mat, alpha=False)
+    img_url, primary_len = _pixmap_to_data_url(pix)
     text = pg.get_text("text") or ""
+    page_sizes = [
+        [round(float(doc[i].rect.width), 1), round(float(doc[i].rect.height), 1)]
+        for i in range(min(page_count, 500))
+    ]
     payload: dict[str, Any] = {
         "kind": "pdf",
         **meta,
@@ -1114,9 +1413,29 @@ def _render_pdf_doc(
         "zoom": clamped_zoom,
         "width": pix.width,
         "height": pix.height,
-        "imageDataUrl": f"data:image/png;base64,{b64}",
+        "imageDataUrl": img_url,
         "pageText": text,
+        "pageSizes": page_sizes,
     }
+    if prefetch_extra > 0 and page_count > 1:
+        prefetch_pages: list[dict[str, Any]] = []
+        used_bytes = primary_len
+        end_idx = min(page_count, idx + 1 + max(0, min(4, int(prefetch_extra))))
+        for p_idx in range(idx + 1, end_idx):
+            if used_bytes >= MAX_PDF_PREFETCH_BYTES:
+                break
+            p_pix = doc[p_idx].get_pixmap(matrix=mat, alpha=False)
+            p_url, p_len = _pixmap_to_data_url(p_pix)
+            used_bytes += p_len
+            prefetch_pages.append({
+                "page": p_idx + 1,
+                "width": p_pix.width,
+                "height": p_pix.height,
+                "imageDataUrl": p_url,
+                "renderedZoom": clamped_zoom,
+            })
+        if prefetch_pages:
+            payload["prefetchPages"] = prefetch_pages
     if include_toc:
         raw_toc = doc.get_toc(simple=True) or []
         payload["toc"] = [
@@ -1127,9 +1446,29 @@ def _render_pdf_doc(
     return payload
 
 
-def _render_pdf_page(p: Path, page: int = 1, zoom: float = 1.5, include_toc: bool = True, lang: str = "en") -> dict[str, Any]:
-    with pymupdf.open(str(p)) as doc:
-        return _render_pdf_doc(doc, _file_meta(p), page=page, zoom=zoom, include_toc=include_toc, lang=lang)
+def _render_pdf_page(
+    p: Path,
+    page: int = 1,
+    zoom: float = 1.5,
+    include_toc: bool = True,
+    prefetch_extra: int = 0,
+    lang: str = "en",
+) -> dict[str, Any]:
+    meta = _file_meta(p)
+    return _with_pdf_doc(
+        p,
+        None,
+        "",
+        lambda doc: _render_pdf_doc(
+            doc,
+            meta,
+            page=page,
+            zoom=zoom,
+            include_toc=include_toc,
+            prefetch_extra=prefetch_extra,
+            lang=lang,
+        ),
+    )
 
 
 def _render_pdf_bytes(
@@ -1138,10 +1477,219 @@ def _render_pdf_bytes(
     page: int = 1,
     zoom: float = 1.5,
     include_toc: bool = True,
+    blob_key: str = "",
+    prefetch_extra: int = 0,
     lang: str = "en",
 ) -> dict[str, Any]:
-    with pymupdf.open(stream=raw, filetype="pdf") as doc:
-        return _render_pdf_doc(doc, meta, page=page, zoom=zoom, include_toc=include_toc, lang=lang)
+    return _with_pdf_doc(
+        None,
+        raw,
+        blob_key,
+        lambda doc: _render_pdf_doc(
+            doc,
+            meta,
+            page=page,
+            zoom=zoom,
+            include_toc=include_toc,
+            prefetch_extra=prefetch_extra,
+            lang=lang,
+        ),
+    )
+
+
+def _search_pdf_doc(doc: Any, query: str, max_hits: int = 120) -> dict[str, Any]:
+    q = str(query or "").strip()
+    if not q:
+        return {"ok": True, "query": "", "totalMatches": 0, "matchedPages": 0, "truncated": False, "hits": []}
+    q_low = q.lower()
+    cap = max(1, min(300, int(max_hits or 120)))
+    hits: list[dict[str, Any]] = []
+    total_matches = 0
+    matched_pages = 0
+    truncated = False
+    for idx in range(doc.page_count):
+        txt = doc[idx].get_text("text") or ""
+        t_low = txt.lower()
+        pos = t_low.find(q_low)
+        if pos < 0:
+            continue
+        matched_pages += 1
+        cnt = t_low.count(q_low)
+        total_matches += cnt
+        if len(hits) < cap:
+            s_start = max(0, pos - 36)
+            s_end = min(len(txt), pos + len(q) + 56)
+            snippet = re.sub(r"\s+", " ", txt[s_start:s_end]).strip()
+            if s_start > 0:
+                snippet = "…" + snippet
+            if s_end < len(txt):
+                snippet = snippet + "…"
+            hits.append({"page": idx + 1, "count": cnt, "snippet": snippet})
+        else:
+            truncated = True
+    return {
+        "ok": True,
+        "query": q,
+        "totalMatches": total_matches,
+        "matchedPages": matched_pages,
+        "truncated": truncated,
+        "hits": hits,
+    }
+
+
+_DOCX_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _extract_docx_text_and_counts_fast(raw: bytes) -> tuple[int, int, str]:
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    body = root.find(f"{_DOCX_W_NS}body")
+    if body is None:
+        return 0, 0, ""
+    w_p = f"{_DOCX_W_NS}p"
+    w_tbl = f"{_DOCX_W_NS}tbl"
+    w_tr = f"{_DOCX_W_NS}tr"
+    w_tc = f"{_DOCX_W_NS}tc"
+    w_t = f"{_DOCX_W_NS}t"
+    w_tab = f"{_DOCX_W_NS}tab"
+    w_br = f"{_DOCX_W_NS}br"
+
+    def _collect_text(node: ET.Element) -> str:
+        parts: list[str] = []
+        for elem in node.iter():
+            tag = elem.tag
+            if tag == w_t and elem.text:
+                parts.append(elem.text)
+            elif tag == w_tab:
+                parts.append("\t")
+            elif tag == w_br:
+                parts.append("\n")
+        return "".join(parts)
+
+    para_count = 0
+    table_count = 0
+    plain_lines: list[str] = []
+    total_chars = 0
+    for child in body:
+        if child.tag == w_p:
+            para_count += 1
+            if total_chars < 200_000:
+                t = _collect_text(child).strip()
+                if t:
+                    plain_lines.append(t)
+                    total_chars += len(t) + 1
+        elif child.tag == w_tbl:
+            table_count += 1
+            if total_chars < 200_000:
+                for row in child.findall(w_tr):
+                    vals = [_collect_text(cell).replace("\n", " ").strip() for cell in row.findall(w_tc)]
+                    if any(vals):
+                        line = " | ".join(vals)
+                        plain_lines.append(line)
+                        total_chars += len(line) + 1
+                        if total_chars >= 200_000:
+                            break
+    return para_count, table_count, "\n".join(plain_lines)[:200_000]
+
+
+def _extract_pptx_notes_fast(src_path: Path | None, raw_bytes: bytes | None) -> list[str]:
+    try:
+        zf_ctx = zipfile.ZipFile(io.BytesIO(raw_bytes)) if raw_bytes is not None else zipfile.ZipFile(str(src_path))
+    except Exception:
+        return []
+    try:
+        with zf_ctx as zf:
+            names = set(zf.namelist())
+            if "ppt/presentation.xml" not in names or "ppt/_rels/presentation.xml.rels" not in names:
+                return []
+            pres_root = ET.fromstring(zf.read("ppt/presentation.xml"))
+            rels_root = ET.fromstring(zf.read("ppt/_rels/presentation.xml.rels"))
+
+            def _resolve_zip_target(base_dir: str, target: str) -> str:
+                t = str(target or "").replace("\\", "/")
+                if t.startswith("/"):
+                    norm = t.lstrip("/")
+                else:
+                    norm = f"{base_dir}/{t}" if base_dir else t
+                parts: list[str] = []
+                for seg in norm.split("/"):
+                    if not seg or seg == ".":
+                        continue
+                    if seg == "..":
+                        if parts:
+                            parts.pop()
+                    else:
+                        parts.append(seg)
+                return "/".join(parts)
+
+            rid_to_target: dict[str, str] = {}
+            for rel in rels_root:
+                rid = rel.attrib.get("Id", "")
+                tgt = rel.attrib.get("Target", "")
+                if rid and tgt:
+                    rid_to_target[rid] = _resolve_zip_target("ppt", tgt)
+
+            slide_paths: list[str] = []
+            for elem in pres_root.iter():
+                if elem.tag.endswith("}sldId") or elem.tag == "sldId":
+                    rid = ""
+                    for ak, av in elem.attrib.items():
+                        if ak.endswith("}id") or ak == "r:id":
+                            rid = av
+                            break
+                    sp = rid_to_target.get(rid, "")
+                    if sp:
+                        slide_paths.append(sp)
+
+            if not slide_paths:
+                return []
+
+            notes_list: list[str] = []
+            for sp in slide_paths:
+                base, fname = sp.rsplit("/", 1) if "/" in sp else ("", sp)
+                rels_path = f"{base}/_rels/{fname}.rels" if base else f"_rels/{fname}.rels"
+                note_text = ""
+                if rels_path in names:
+                    try:
+                        srels = ET.fromstring(zf.read(rels_path))
+                        note_path = ""
+                        for rel in srels:
+                            rtype = rel.attrib.get("Type", "")
+                            if rtype.endswith("/notesSlide"):
+                                note_path = _resolve_zip_target(base, rel.attrib.get("Target", ""))
+                                break
+                        if note_path and note_path in names:
+                            nroot = ET.fromstring(zf.read(note_path))
+                            n_paras: list[str] = []
+                            for sp_el in nroot.iter():
+                                if not (sp_el.tag.endswith("}sp") or sp_el.tag == "sp"):
+                                    continue
+                                ph_type = ""
+                                for sub in sp_el.iter():
+                                    if sub.tag.endswith("}ph") or sub.tag == "ph":
+                                        ph_type = sub.attrib.get("type", "").lower()
+                                        break
+                                if ph_type in {"sldnum", "sldimg", "hdr", "ftr", "dt"}:
+                                    continue
+                                if ph_type and ph_type != "body":
+                                    continue
+                                for p_el in sp_el.iter():
+                                    if p_el.tag.endswith("}p") or p_el.tag == "p":
+                                        t_parts = [
+                                            t_el.text for t_el in p_el.iter()
+                                            if (t_el.tag.endswith("}t") or t_el.tag == "t") and t_el.text
+                                        ]
+                                        line = "".join(t_parts).strip()
+                                        if line:
+                                            n_paras.append(line)
+                            note_text = "\n".join(n_paras).strip()
+                    except Exception:
+                        note_text = ""
+                notes_list.append(note_text)
+            return notes_list if any(notes_list) else []
+    except Exception:
+        return []
 
 
 def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> dict[str, Any]:
@@ -1160,6 +1708,7 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
         encoded = base64.b64encode(img_raw).decode("ascii")
         return {"src": f"data:{ctype};base64,{encoded}"}
 
+    mammoth = _get_mammoth()
     result = mammoth.convert_to_html(io.BytesIO(raw), convert_image=mammoth.images.img_element(_convert_image))
     html = result.value or ""
     truncated = False
@@ -1169,22 +1718,27 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
 
     para_count = 0
     table_count = 0
-    plain_lines: list[str] = []
+    plain_text = ""
     try:
-        d = DocxDocument(io.BytesIO(raw))
-        para_count = len(d.paragraphs)
-        table_count = len(d.tables)
-        for para in d.paragraphs:
-            t = para.text.strip()
-            if t:
-                plain_lines.append(t)
-        for tbl in d.tables:
-            for row in tbl.rows:
-                vals = [c.text.replace("\n", " ").strip() for c in row.cells]
-                if any(vals):
-                    plain_lines.append(" | ".join(vals))
+        para_count, table_count, plain_text = _extract_docx_text_and_counts_fast(raw)
     except Exception:
-        pass
+        plain_lines: list[str] = []
+        try:
+            d = _get_docx_document()(io.BytesIO(raw))
+            para_count = len(d.paragraphs)
+            table_count = len(d.tables)
+            for para in d.paragraphs:
+                t = para.text.strip()
+                if t:
+                    plain_lines.append(t)
+            for tbl in d.tables:
+                for row in tbl.rows:
+                    vals = [c.text.replace("\n", " ").strip() for c in row.cells]
+                    if any(vals):
+                        plain_lines.append(" | ".join(vals))
+            plain_text = "\n".join(plain_lines)[:200_000]
+        except Exception:
+            pass
 
     warnings = [str(m.message) for m in (result.messages or [])[:10]]
     return {
@@ -1192,7 +1746,7 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
         **meta,
         "html": html,
         "truncated": truncated,
-        "plainText": "\n".join(plain_lines)[:200_000],
+        "plainText": plain_text,
         "paragraphCount": para_count,
         "tableCount": table_count,
         "warnings": warnings,
@@ -1500,7 +2054,7 @@ def _read_xlsx_bytes(
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
-    wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    wb = _get_openpyxl().load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     try:
         sheets = list(wb.sheetnames)
         if not sheets:
@@ -1529,7 +2083,7 @@ def _read_xlsx(
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
-    wb = openpyxl.load_workbook(str(p), read_only=True, data_only=True)
+    wb = _get_openpyxl().load_workbook(str(p), read_only=True, data_only=True)
     try:
         sheets = list(wb.sheetnames)
         if not sheets:
@@ -1591,8 +2145,1629 @@ def _render_text_markup_file(
     return _render_text_markup_bytes(p.read_bytes(), _file_meta(p), kind=kind, max_chars=max_chars, lang=lang)
 
 
+def _ensure_cache_dir() -> Path:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    return CACHE_DIR
+
+
+def _prune_cache_dir(max_bytes: int = MAX_CACHE_DIR_BYTES) -> None:
+    try:
+        if not CACHE_DIR.is_dir():
+            return
+        files: list[tuple[float, int, Path]] = []
+        total = 0
+        for entry in os.scandir(CACHE_DIR):
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    st = entry.stat(follow_symlinks=False)
+                    total += st.st_size
+                    files.append((st.st_mtime, st.st_size, Path(entry.path)))
+            except OSError:
+                continue
+        if total <= max_bytes:
+            return
+        files.sort(key=lambda x: x[0])
+        for _, sz, fp in files:
+            if total <= max_bytes:
+                break
+            try:
+                fp.unlink(missing_ok=True)
+                total -= sz
+            except OSError:
+                continue
+    except Exception:
+        pass
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+_SOFFICE_CACHE: dict[str, Any] = {"checked": False, "path": ""}
+_OFFICE_CONVERTER_CACHE: dict[str, Any] = {"checked": False, "apps": {}, "has_win32com": False, "has_pwsh": False}
+
+
+def _find_soffice() -> str:
+    if _SOFFICE_CACHE["checked"]:
+        cached = str(_SOFFICE_CACHE["path"] or "")
+        if not cached or Path(cached).is_file():
+            return cached
+    found = shutil.which("soffice") or shutil.which("libreoffice") or ""
+    if not found:
+        candidates: list[Path] = []
+        if sys.platform == "win32":
+            for base in (
+                os.environ.get("ProgramFiles", r"C:\Program Files"),
+                os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                r"D:\Program Files",
+                r"E:\Program Files",
+            ):
+                if base:
+                    candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
+        elif sys.platform == "darwin":
+            candidates.append(Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"))
+        else:
+            candidates.extend([Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/usr/local/bin/soffice")])
+        for cand in candidates:
+            try:
+                if cand.is_file():
+                    found = str(cand)
+                    break
+            except OSError:
+                continue
+    _SOFFICE_CACHE["checked"] = True
+    _SOFFICE_CACHE["path"] = found
+    return found
+
+
+def _detect_win_com_apps() -> dict[str, Any]:
+    if _OFFICE_CONVERTER_CACHE["checked"]:
+        return _OFFICE_CONVERTER_CACHE
+    apps: dict[str, bool] = {}
+    has_win32com = False
+    has_pwsh = False
+    if sys.platform == "win32":
+        import importlib.util
+        import winreg
+
+        has_win32com = importlib.util.find_spec("win32com") is not None
+        has_pwsh = bool(shutil.which("powershell"))
+        prog_ids = (
+            "Word.Application",
+            "Kwps.Application",
+            "WPS.Application",
+            "PowerPoint.Application",
+            "Kwpp.Application",
+            "WPP.Application",
+            "Excel.Application",
+            "Ket.Application",
+            "ET.Application",
+        )
+        for pid in prog_ids:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f"{pid}\\CLSID"):
+                    apps[pid] = True
+            except OSError:
+                apps[pid] = False
+    _OFFICE_CONVERTER_CACHE["checked"] = True
+    _OFFICE_CONVERTER_CACHE["apps"] = apps
+    _OFFICE_CONVERTER_CACHE["has_win32com"] = has_win32com
+    _OFFICE_CONVERTER_CACHE["has_pwsh"] = has_pwsh
+    return _OFFICE_CONVERTER_CACHE
+
+
+def _com_candidates_for_ext(ext: str) -> tuple[str, list[tuple[str, str]]]:
+    low = str(ext or "").lower()
+    if low == ".wps":
+        return "word", [("Kwps.Application", "wps"), ("WPS.Application", "wps"), ("Word.Application", "ms_office")]
+    if low in WORD_COM_EXTS:
+        return "word", [("Word.Application", "ms_office"), ("Kwps.Application", "wps"), ("WPS.Application", "wps")]
+    if low == ".dps":
+        return "ppt", [("Kwpp.Application", "wps"), ("WPP.Application", "wps"), ("PowerPoint.Application", "ms_office")]
+    if low in PPT_COM_EXTS:
+        return "ppt", [("PowerPoint.Application", "ms_office"), ("Kwpp.Application", "wps"), ("WPP.Application", "wps")]
+    if low == ".et":
+        return "excel", [("Ket.Application", "wps"), ("ET.Application", "wps"), ("Excel.Application", "ms_office")]
+    if low in EXCEL_COM_EXTS:
+        return "excel", [("Excel.Application", "ms_office"), ("Ket.Application", "wps"), ("ET.Application", "wps")]
+    return "", []
+
+
+def _can_convert_office_ext(ext: str) -> bool:
+    if _find_soffice():
+        return True
+    if sys.platform != "win32":
+        return False
+    info = _detect_win_com_apps()
+    if not (info.get("has_win32com") or info.get("has_pwsh")):
+        return False
+    _, cands = _com_candidates_for_ext(ext)
+    apps = info.get("apps") or {}
+    return any(apps.get(pid) for pid, _ in cands)
+
+
+def _file_digest16_cached(p: Path) -> str:
+    st = p.stat()
+    key = (str(p).lower(), st.st_size, st.st_mtime_ns)
+    cached = _FILE_HASH_CACHE.get(key)
+    if cached is not None:
+        _FILE_HASH_CACHE.move_to_end(key)
+        return cached
+    digest = _sha256_file(p)[:16]
+    _FILE_HASH_CACHE[key] = digest
+    _FILE_HASH_CACHE.move_to_end(key)
+    while len(_FILE_HASH_CACHE) > 128:
+        _FILE_HASH_CACHE.popitem(last=False)
+    return digest
+
+
+def _office_cache_key(src_path: Path | None, raw_bytes: bytes | None) -> tuple[str, int] | None:
+    try:
+        if raw_bytes is not None:
+            if len(raw_bytes) > MAX_COM_CONVERT_BYTES:
+                return None
+            return _sha256_bytes(raw_bytes)[:16], len(raw_bytes)
+        if src_path is not None and src_path.is_file():
+            st = src_path.stat()
+            if st.st_size > MAX_COM_CONVERT_BYTES:
+                return None
+            return _file_digest16_cached(src_path), st.st_size
+    except OSError:
+        return None
+    return None
+
+
+def _office_cache_paths(digest: str, size: int, target_ext: str) -> tuple[Path, Path]:
+    cache_dir = _ensure_cache_dir()
+    base = cache_dir / f"ofc_{digest}_{size}.{target_ext}"
+    meta = cache_dir / f"ofc_{digest}_{size}.{target_ext}.meta.json"
+    return base, meta
+
+
+def _read_cache_via(meta_path: Path, default: str = "libreoffice") -> str:
+    try:
+        if meta_path.is_file():
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            via = str(data.get("via") or "").strip()
+            if via:
+                return via
+    except Exception:
+        pass
+    return default
+
+
+def _lookup_cached_office_file(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    ext: str,
+    target_ext: str,
+) -> tuple[Path | None, str]:
+    key = _office_cache_key(src_path, raw_bytes)
+    if key is None:
+        return None, ""
+    digest, size = key
+    cached_file, meta_file = _office_cache_paths(digest, size, target_ext)
+    try:
+        if cached_file.is_file() and cached_file.stat().st_size > 0:
+            try:
+                os.utime(cached_file, None)
+            except OSError:
+                pass
+            return cached_file, _read_cache_via(meta_file, "libreoffice")
+    except OSError:
+        pass
+    return None, ""
+
+
+def _office_fallback_payload(
+    meta: dict[str, Any],
+    ext: str,
+    reason: str,
+    error_detail: str = "",
+    lang: str = "en",
+) -> dict[str, Any]:
+    target_kind = "spreadsheet" if ext in CONVERT_SHEET_EXTS else "pdf"
+    if reason == "no_converter":
+        msg = _tr(
+            lang,
+            f"未检测到本地 LibreOffice、Microsoft Office 或 WPS Office，无法直接在线转换预览 {ext.upper()} 文件。安装上述任一软件后自动启用转换预览，或点击下方按钮用系统默认软件打开。",
+            f"Neither LibreOffice, Microsoft Office, nor WPS Office was detected locally, so {ext.upper()} files cannot be converted for preview yet. Install any of them to enable automatic conversion, or open the file with your system default app.",
+        )
+    else:
+        msg = _tr(
+            lang,
+            f"转换 {ext.upper()} 失败：{error_detail or '未知错误'}。请尝试用系统默认软件打开。",
+            f"Failed to convert {ext.upper()}: {error_detail or 'unknown error'}. Please try opening it with your system default app.",
+        )
+    return {
+        "kind": "office_fallback",
+        **meta,
+        "originalExt": ext.lstrip("."),
+        "targetKind": target_kind,
+        "reason": reason,
+        "message": msg,
+        "error": error_detail,
+    }
+
+
+_WIN_PWSH_COM_SCRIPT = r"""
+param([string]$Family, [string]$InPath, [string]$OutPath, [string]$CandsJson)
+$ErrorActionPreference = 'Stop'
+$cands = $CandsJson | ConvertFrom-Json
+$errs = @()
+foreach ($c in $cands) {
+  $progId = $c.progId
+  $via = $c.via
+  $app = $null
+  $doc = $null
+  $wasRunning = $false
+  $wasVisible = $false
+  $hadItems = $false
+  $origSec = $null
+  $origAlerts = $null
+  try {
+    try {
+      [System.Runtime.InteropServices.Marshal]::GetActiveObject($progId) | Out-Null
+      $wasRunning = $true
+    } catch { $wasRunning = $false }
+    $app = New-Object -ComObject $progId
+    try { $wasVisible = [bool]$app.Visible } catch { $wasVisible = $false }
+    if ($Family -eq 'word') {
+      if (-not $wasRunning -or -not $wasVisible) { try { $app.Visible = $false } catch {} }
+      try { $origAlerts = $app.DisplayAlerts; $app.DisplayAlerts = 0 } catch {}
+      try { $origSec = $app.AutomationSecurity; $app.AutomationSecurity = 3 } catch {}
+      try { $doc = $app.Documents.Open($InPath, $false, $true, $false, '__dv_nopass__') } catch { $doc = $app.Documents.Open($InPath, $false, $true, $false) }
+      try { $doc.ExportAsFixedFormat($OutPath, 17) } catch { $doc.SaveAs($OutPath, 17) }
+    } elseif ($Family -eq 'ppt') {
+      try { $hadItems = ([int]$app.Presentations.Count -gt 0) } catch { $hadItems = $false }
+      try { $origAlerts = $app.DisplayAlerts; $app.DisplayAlerts = 1 } catch {}
+      try { $origSec = $app.AutomationSecurity; $app.AutomationSecurity = 3 } catch {}
+      $doc = $app.Presentations.Open($InPath, -1, 0, 0)
+      try { $doc.SaveAs($OutPath, 32) } catch { $doc.ExportAsFixedFormat($OutPath, 2) }
+    } elseif ($Family -eq 'excel') {
+      if (-not $wasRunning -or -not $wasVisible) { try { $app.Visible = $false } catch {} }
+      try { $origAlerts = $app.DisplayAlerts; $app.DisplayAlerts = $false } catch {}
+      try { $origSec = $app.AutomationSecurity; $app.AutomationSecurity = 3 } catch {}
+      try { $app.AskToUpdateLinks = $false } catch {}
+      try { $doc = $app.Workbooks.Open($InPath, 0, $true, [Type]::Missing, '__dv_nopass__') } catch { $doc = $app.Workbooks.Open($InPath, 0, $true) }
+      $doc.SaveAs($OutPath, 51)
+    }
+    if ((Test-Path -LiteralPath $OutPath) -and ((Get-Item -LiteralPath $OutPath).Length -gt 0)) {
+      @{ ok = $true; via = $via; progId = $progId } | ConvertTo-Json -Compress
+      exit 0
+    }
+    throw 'Empty output'
+  } catch {
+    $errs += ("${progId}: " + $_.Exception.Message)
+  } finally {
+    if ($null -ne $doc) {
+      try {
+        if ($Family -eq 'ppt') { $doc.Close() }
+        elseif ($Family -eq 'excel') { $doc.Close($false) }
+        else { $doc.Close(0) }
+      } catch {}
+    }
+    if ($null -ne $app) {
+      if ($null -ne $origSec) { try { $app.AutomationSecurity = $origSec } catch {} }
+      if ($null -ne $origAlerts) { try { $app.DisplayAlerts = $origAlerts } catch {} }
+      try {
+        if ($Family -eq 'word' -and -not $wasRunning -and -not $wasVisible -and [int]$app.Documents.Count -eq 0) { $app.Quit(0) }
+        elseif ($Family -eq 'ppt' -and -not $wasRunning -and -not $wasVisible -and -not $hadItems -and [int]$app.Presentations.Count -eq 0) { $app.Quit() }
+        elseif ($Family -eq 'excel' -and -not $wasRunning -and -not $wasVisible -and [int]$app.Workbooks.Count -eq 0) { $app.Quit() }
+      } catch {}
+    }
+  }
+}
+@{ ok = $false; error = ($errs -join '; ') } | ConvertTo-Json -Compress
+exit 1
+"""
+
+
+_WIN_COM_DAEMON_SCRIPT = r"""
+import json, os, queue, sys, threading, time
+import pythoncom
+import win32com.client
+
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+IDLE_TIMEOUT_SEC = 75.0
+cached_apps = {}
+req_q = queue.Queue()
+
+def _stdin_reader():
+    try:
+        for line in sys.stdin:
+            req_q.put(line)
+    except Exception:
+        pass
+    finally:
+        req_q.put(None)
+
+def _quit_cached_app(family, app):
+    try:
+        if family == "word":
+            app.Quit(0)
+        elif family == "excel":
+            app.Quit()
+    except Exception:
+        pass
+
+def _cleanup_all():
+    for (family, _pid), app in list(cached_apps.items()):
+        _quit_cached_app(family, app)
+    cached_apps.clear()
+
+def _handle_one(req):
+    family = req.get("family", "")
+    in_path = os.path.abspath(req.get("in_path", ""))
+    out_path = os.path.abspath(req.get("out_path", ""))
+    candidates = req.get("candidates", [])
+    errors = []
+
+    for prog_id, via in candidates:
+        app = None
+        doc = None
+        is_cached = False
+        used_dispatch_ex = False
+        was_running = False
+        was_visible = False
+        had_items = False
+        orig_sec = None
+        orig_alerts = None
+        drop_cached = False
+        try:
+            if family in ("word", "excel"):
+                ckey = (family, prog_id)
+                existing = cached_apps.get(ckey)
+                if existing is not None:
+                    try:
+                        _ = int(existing.Documents.Count) if family == "word" else int(existing.Workbooks.Count)
+                        app = existing
+                        is_cached = True
+                        used_dispatch_ex = True
+                    except Exception:
+                        cached_apps.pop(ckey, None)
+                        _quit_cached_app(family, existing)
+                if app is None:
+                    try:
+                        app = win32com.client.DispatchEx(prog_id)
+                        used_dispatch_ex = True
+                        cached_apps[ckey] = app
+                        is_cached = True
+                    except Exception:
+                        try:
+                            win32com.client.GetActiveObject(prog_id)
+                            was_running = True
+                        except Exception:
+                            was_running = False
+                        app = win32com.client.Dispatch(prog_id)
+                try:
+                    was_visible = bool(app.Visible)
+                except Exception:
+                    was_visible = False
+                if used_dispatch_ex or not was_visible:
+                    try:
+                        app.Visible = False
+                    except Exception:
+                        pass
+                try:
+                    orig_alerts = app.DisplayAlerts
+                    app.DisplayAlerts = 0 if family == "word" else False
+                except Exception:
+                    pass
+                try:
+                    orig_sec = app.AutomationSecurity
+                    app.AutomationSecurity = 3
+                except Exception:
+                    pass
+
+                if family == "word":
+                    try:
+                        doc = app.Documents.Open(in_path, False, True, False, "__dv_nopass__")
+                    except Exception:
+                        doc = app.Documents.Open(in_path, False, True, False)
+                    exported = False
+                    last_err = None
+                    for fn in (
+                        lambda: doc.ExportAsFixedFormat(out_path, 17),
+                        lambda: doc.SaveAs2(out_path, 17),
+                        lambda: doc.SaveAs(out_path, 17),
+                    ):
+                        try:
+                            fn()
+                            if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                                exported = True
+                                break
+                        except Exception as e:
+                            last_err = e
+                    if not exported:
+                        raise RuntimeError(str(last_err or "Word PDF export produced empty output"))
+                else:
+                    try:
+                        app.AskToUpdateLinks = False
+                    except Exception:
+                        pass
+                    try:
+                        doc = app.Workbooks.Open(in_path, 0, True, None, "__dv_nopass__")
+                    except Exception:
+                        doc = app.Workbooks.Open(in_path, 0, True)
+                    doc.SaveAs(out_path, 51)
+                    if not (os.path.isfile(out_path) and os.path.getsize(out_path) > 0):
+                        raise RuntimeError("Excel XLSX export produced empty output")
+            elif family == "ppt":
+                # Never keep the single-instance PowerPoint COM server alive across requests.
+                try:
+                    win32com.client.GetActiveObject(prog_id)
+                    was_running = True
+                except Exception:
+                    was_running = False
+                app = win32com.client.Dispatch(prog_id)
+                try:
+                    was_visible = bool(app.Visible)
+                except Exception:
+                    was_visible = False
+                try:
+                    had_items = int(app.Presentations.Count) > 0
+                except Exception:
+                    had_items = False
+                try:
+                    orig_alerts = app.DisplayAlerts
+                    app.DisplayAlerts = 1
+                except Exception:
+                    pass
+                try:
+                    orig_sec = app.AutomationSecurity
+                    app.AutomationSecurity = 3
+                except Exception:
+                    pass
+                doc = app.Presentations.Open(in_path, -1, 0, 0)
+                exported = False
+                last_err = None
+                for fn in (
+                    lambda: doc.SaveAs(out_path, 32),
+                    lambda: doc.ExportAsFixedFormat(out_path, 2),
+                ):
+                    try:
+                        fn()
+                        if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                            exported = True
+                            break
+                    except Exception as e:
+                        last_err = e
+                if not exported:
+                    raise RuntimeError(str(last_err or "PowerPoint PDF export produced empty output"))
+            else:
+                raise RuntimeError(f"Unsupported family: {family}")
+
+            return {"ok": True, "via": via, "progId": prog_id}
+        except Exception as exc:
+            errors.append(f"{prog_id}: {str(exc)[:180]}")
+            if is_cached:
+                drop_cached = True
+        finally:
+            if doc is not None:
+                try:
+                    if family == "ppt":
+                        doc.Close()
+                    else:
+                        doc.Close(False if family == "excel" else 0)
+                except Exception:
+                    pass
+            if app is not None:
+                try:
+                    if orig_sec is not None:
+                        app.AutomationSecurity = orig_sec
+                except Exception:
+                    pass
+                try:
+                    if orig_alerts is not None:
+                        app.DisplayAlerts = orig_alerts
+                except Exception:
+                    pass
+                if drop_cached and family in ("word", "excel"):
+                    cached_apps.pop((family, prog_id), None)
+                    _quit_cached_app(family, app)
+                elif not is_cached:
+                    try:
+                        if family == "word":
+                            cnt = int(app.Documents.Count)
+                            if used_dispatch_ex or (not was_running and not was_visible and cnt == 0):
+                                app.Quit(0)
+                        elif family == "ppt":
+                            cnt = int(app.Presentations.Count)
+                            if not was_running and not was_visible and not had_items and cnt == 0:
+                                app.Quit()
+                        elif family == "excel":
+                            cnt = int(app.Workbooks.Count)
+                            if used_dispatch_ex or (not was_running and not was_visible and cnt == 0):
+                                app.Quit()
+                    except Exception:
+                        pass
+
+    return {"ok": False, "error": "; ".join(errors) or "No COM converter succeeded"}
+
+pythoncom.CoInitialize()
+reader = threading.Thread(target=_stdin_reader, daemon=True)
+reader.start()
+last_used = time.monotonic()
+try:
+    while True:
+        try:
+            raw = req_q.get(timeout=5.0)
+        except queue.Empty:
+            if (time.monotonic() - last_used) > IDLE_TIMEOUT_SEC:
+                break
+            continue
+        if raw is None:
+            break
+        line = raw.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            req_id = req.get("id")
+            res = _handle_one(req)
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)[:300]}
+        res["id"] = req_id
+        sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        last_used = time.monotonic()
+finally:
+    _cleanup_all()
+    try:
+        pythoncom.CoUninitialize()
+    except Exception:
+        pass
+"""
+
+
+class _WarmComPool:
+    """Thread-safe manager for a persistent isolated win32com daemon subprocess."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._next_id = 1
+
+    def _kill_unlocked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+
+    def _ensure_proc_unlocked(self) -> subprocess.Popen[str]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "text": True,
+            "encoding": "utf-8",
+            "bufsize": 1,
+            "env": {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._proc = subprocess.Popen([sys.executable, "-c", _WIN_COM_DAEMON_SCRIPT], **kwargs)
+        return self._proc
+
+    def convert(
+        self,
+        family: str,
+        in_file: Path,
+        out_file: Path,
+        candidates: list[tuple[str, str]],
+        timeout_sec: int = OFFICE_COM_TIMEOUT_SEC,
+    ) -> tuple[bool, str, str]:
+        with self._lock:
+            try:
+                proc = self._ensure_proc_unlocked()
+            except Exception as exc:
+                return False, "", str(exc)[:400]
+            req_id = self._next_id
+            self._next_id += 1
+            payload = json.dumps({
+                "id": req_id,
+                "family": family,
+                "in_path": str(in_file),
+                "out_path": str(out_file),
+                "candidates": candidates,
+            }, ensure_ascii=False)
+            try:
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(payload + "\n")
+                proc.stdin.flush()
+            except Exception as exc:
+                self._kill_unlocked()
+                return False, "", f"COM daemon write failed: {str(exc)[:200]}"
+
+            result_box: dict[str, Any] = {}
+
+            def _read_resp() -> None:
+                try:
+                    assert proc.stdout is not None
+                    while True:
+                        ln = proc.stdout.readline()
+                        if not ln:
+                            result_box["eof"] = True
+                            return
+                        ln = ln.strip()
+                        if ln.startswith("{") and ln.endswith("}"):
+                            try:
+                                parsed = json.loads(ln)
+                                if parsed.get("id") == req_id:
+                                    result_box["msg"] = parsed
+                                    return
+                            except Exception:
+                                continue
+                except Exception as exc:
+                    result_box["err"] = str(exc)
+
+            reader = threading.Thread(target=_read_resp, daemon=True)
+            reader.start()
+            reader.join(timeout=timeout_sec)
+            if reader.is_alive():
+                self._kill_unlocked()
+                return False, "", f"Office/WPS COM conversion timed out after {timeout_sec}s"
+            msg = result_box.get("msg")
+            if not isinstance(msg, dict):
+                self._kill_unlocked()
+                err = str(result_box.get("err") or "COM daemon exited unexpectedly")[:300]
+                return False, "", err
+            if msg.get("ok") and out_file.is_file() and out_file.stat().st_size > 0:
+                return True, str(msg.get("via") or "ms_office"), ""
+            return False, "", str(msg.get("error") or "COM conversion failed")[:400]
+
+    def shutdown(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+            if proc is None:
+                return
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    pass
+
+
+_WARM_COM_POOL = _WarmComPool()
+atexit.register(_WARM_COM_POOL.shutdown)
+
+
+def _convert_with_windows_com(
+    in_file: Path,
+    out_file: Path,
+    ext: str,
+) -> tuple[bool, str, str]:
+    """Return (ok, via_tag, error_detail). Always runs in an isolated subprocess."""
+    if sys.platform != "win32":
+        return False, "", "Not Windows"
+    info = _detect_win_com_apps()
+    family, raw_cands = _com_candidates_for_ext(ext)
+    apps = info.get("apps") or {}
+    filtered = [(pid, via) for pid, via in raw_cands if apps.get(pid)]
+    if not family or not filtered:
+        return False, "", "No Office/WPS COM server registered"
+
+    try:
+        if info.get("has_win32com"):
+            return _WARM_COM_POOL.convert(family, in_file, out_file, filtered, timeout_sec=OFFICE_COM_TIMEOUT_SEC)
+        elif info.get("has_pwsh"):
+            kwargs: dict[str, Any] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "timeout": OFFICE_COM_TIMEOUT_SEC,
+                "check": False,
+                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            }
+            cands_json = json.dumps([{"progId": pid, "via": via} for pid, via in filtered])
+            cmd = [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                _WIN_PWSH_COM_SCRIPT,
+                family,
+                str(in_file),
+                str(out_file),
+                cands_json,
+            ]
+            proc = subprocess.run(cmd, **kwargs)
+            stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+            stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            parsed: dict[str, Any] = {}
+            for ln in reversed(stdout.splitlines()):
+                ln = ln.strip()
+                if ln.startswith("{") and ln.endswith("}"):
+                    try:
+                        parsed = json.loads(ln)
+                        break
+                    except Exception:
+                        continue
+            if proc.returncode == 0 and parsed.get("ok") and out_file.is_file() and out_file.stat().st_size > 0:
+                return True, str(parsed.get("via") or "ms_office"), ""
+            err = str(parsed.get("error") or stderr or stdout or f"exit code {proc.returncode}")[:400]
+            return False, "", err
+        else:
+            return False, "", "Neither win32com nor PowerShell available"
+    except subprocess.TimeoutExpired:
+        return False, "", f"Office/WPS COM conversion timed out after {OFFICE_COM_TIMEOUT_SEC}s"
+    except Exception as exc:
+        return False, "", str(exc)[:400]
+
+
+def _convert_with_libreoffice_to_file(
+    soffice: str,
+    in_file: Path,
+    out_dir: Path,
+    profile_dir: Path,
+    target_ext: str,
+) -> tuple[Path | None, str]:
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        profile_uri = profile_dir.resolve().as_uri()
+        cmd = [
+            soffice,
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            f"-env:UserInstallation={profile_uri}",
+            "--convert-to",
+            target_ext,
+            "--outdir",
+            str(out_dir),
+            str(in_file),
+        ]
+        kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "timeout": SOFFICE_TIMEOUT_SEC,
+            "check": False,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(cmd, **kwargs)
+        produced = out_dir / f"{in_file.stem}.{target_ext}"
+        if not produced.is_file():
+            matches = list(out_dir.glob(f"*.{target_ext}"))
+            produced = matches[0] if matches else produced
+        if produced.is_file() and produced.stat().st_size > 0:
+            return produced, ""
+        stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        return None, (stderr or stdout or f"exit code {proc.returncode}")[:400]
+    except subprocess.TimeoutExpired:
+        return None, f"LibreOffice timed out after {SOFFICE_TIMEOUT_SEC}s"
+    except Exception as exc:
+        return None, str(exc)[:400]
+
+
+def _convert_office_file(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    ext: str,
+    target_ext: str,
+) -> tuple[Path | None, str, str, str]:
+    """Return (converted_path, via, reason, error_detail). Never writes locks to source dir."""
+    key = _office_cache_key(src_path, raw_bytes)
+    if key is None:
+        return None, "", "convert_failed", "Missing source or exceeds 80 MB conversion limit"
+    digest, size = key
+    cached_file, meta_file = _office_cache_paths(digest, size, target_ext)
+    try:
+        if cached_file.is_file() and cached_file.stat().st_size > 0:
+            try:
+                os.utime(cached_file, None)
+            except OSError:
+                pass
+            return cached_file, _read_cache_via(meta_file, "libreoffice"), "", ""
+    except OSError:
+        pass
+
+    soffice = _find_soffice()
+    can_com = sys.platform == "win32" and _can_convert_office_ext(ext) and bool(_com_candidates_for_ext(ext)[1])
+    if not soffice and not can_com:
+        return None, "", "no_converter", ""
+
+    cache_dir = _ensure_cache_dir()
+    errors: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="dv_ofc_", dir=str(cache_dir)) as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            in_file = tmp_path / f"input{ext}"
+            if src_path is not None and src_path.is_file():
+                shutil.copy2(src_path, in_file)
+            elif raw_bytes is not None:
+                in_file.write_bytes(raw_bytes)
+            else:
+                return None, "", "convert_failed", "Missing source"
+
+            out_dir = tmp_path / "out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            produced: Path | None = None
+            via = ""
+
+            if soffice:
+                produced, lo_err = _convert_with_libreoffice_to_file(
+                    soffice,
+                    in_file,
+                    out_dir,
+                    tmp_path / "profile",
+                    target_ext,
+                )
+                if produced is not None:
+                    via = "libreoffice"
+                elif lo_err:
+                    errors.append(f"LibreOffice: {lo_err}")
+
+            if produced is None and sys.platform == "win32":
+                com_out = out_dir / f"output.{target_ext}"
+                ok, com_via, com_err = _convert_with_windows_com(in_file, com_out, ext)
+                if ok and com_out.is_file():
+                    produced = com_out
+                    via = com_via or "ms_office"
+                elif com_err and com_err != "No Office/WPS COM server registered":
+                    errors.append(com_err)
+
+            if produced is None or not produced.is_file() or produced.stat().st_size <= 0:
+                reason = "no_converter" if not errors else "convert_failed"
+                return None, "", reason, "; ".join(errors)[:400]
+
+            tmp_target = cached_file.with_suffix(f".{target_ext}.tmp")
+            shutil.copy2(produced, tmp_target)
+            tmp_target.replace(cached_file)
+            try:
+                meta_file.write_text(json.dumps({"via": via, "ext": ext.lstrip("."), "ts": time.time()}), encoding="utf-8")
+            except OSError:
+                pass
+            _prune_cache_dir()
+            return cached_file, via, "", ""
+    except Exception as exc:
+        return None, "", "convert_failed", str(exc)[:400]
+
+
+def _render_converted_office(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    meta: dict[str, Any],
+    ext: str,
+    page: int = 1,
+    zoom: float = 1.5,
+    sheet: str = "",
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+) -> dict[str, Any]:
+    target_ext = "xlsx" if ext in CONVERT_SHEET_EXTS else "pdf"
+    conv_path, via, reason, detail = _convert_office_file(src_path, raw_bytes, ext, target_ext)
+    if conv_path is None:
+        return _office_fallback_payload(meta, ext, reason, detail, lang=lang)
+    if target_ext == "xlsx":
+        payload = _read_xlsx(
+            conv_path,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
+    else:
+        payload = _render_pdf_page(conv_path, page=page, zoom=zoom, include_toc=True, lang=lang)
+    payload.update({
+        "name": meta.get("name") or payload.get("name"),
+        "path": meta.get("path") or "",
+        "ext": meta.get("ext") or ext.lstrip("."),
+        "size": meta.get("size", payload.get("size")),
+        "sizeText": meta.get("sizeText", payload.get("sizeText")),
+        "mtime": meta.get("mtime", payload.get("mtime")),
+        "convertedFrom": ext.lstrip("."),
+        "convertedVia": via or "libreoffice",
+        "convertedPath": str(conv_path).replace("\\", "/"),
+    })
+    return payload
+
+
+_OFFICE_BG_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="dv-ofc")
+_OFFICE_BG_FUTURES: dict[tuple[str, int, str], concurrent.futures.Future[tuple[Path | None, str, str, str]]] = {}
+_OFFICE_BG_LOCK = threading.Lock()
+
+
+def _trigger_office_bg_convert(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    ext: str,
+    target_ext: str,
+) -> concurrent.futures.Future[tuple[Path | None, str, str, str]] | None:
+    if not _can_convert_office_ext(ext):
+        return None
+    key = _office_cache_key(src_path, raw_bytes)
+    if key is None:
+        return None
+    digest, size = key
+    cached_file, _ = _office_cache_paths(digest, size, target_ext)
+    try:
+        if cached_file.is_file() and cached_file.stat().st_size > 0:
+            return None
+    except OSError:
+        pass
+    fkey = (digest, size, target_ext)
+    with _OFFICE_BG_LOCK:
+        existing = _OFFICE_BG_FUTURES.get(fkey)
+        if existing is not None and not existing.done():
+            return existing
+        fut = _OFFICE_BG_EXECUTOR.submit(
+            _convert_office_file,
+            src_path if raw_bytes is None else None,
+            raw_bytes,
+            ext,
+            target_ext,
+        )
+        _OFFICE_BG_FUTURES[fkey] = fut
+
+        def _cleanup(done_fut: concurrent.futures.Future[Any]) -> None:
+            with _OFFICE_BG_LOCK:
+                if _OFFICE_BG_FUTURES.get(fkey) is done_fut:
+                    _OFFICE_BG_FUTURES.pop(fkey, None)
+
+        fut.add_done_callback(_cleanup)
+        return fut
+
+
+def _await_or_convert_office_file(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    ext: str,
+    target_ext: str,
+) -> tuple[Path | None, str, str, str]:
+    key = _office_cache_key(src_path, raw_bytes)
+    if key is not None:
+        fkey = (key[0], key[1], target_ext)
+        with _OFFICE_BG_LOCK:
+            bg_fut = _OFFICE_BG_FUTURES.get(fkey)
+        if bg_fut is not None:
+            try:
+                return bg_fut.result(timeout=OFFICE_COM_TIMEOUT_SEC + 15)
+            except Exception as exc:
+                return None, "", "convert_failed", str(exc)[:400]
+    fut = _trigger_office_bg_convert(src_path, raw_bytes, ext, target_ext)
+    if fut is not None:
+        try:
+            return fut.result(timeout=OFFICE_COM_TIMEOUT_SEC + 15)
+        except Exception as exc:
+            return None, "", "convert_failed", str(exc)[:400]
+    return _convert_office_file(src_path, raw_bytes, ext, target_ext)
+
+
+def _render_office_layout_or_fast(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    meta: dict[str, Any],
+    ext: str,
+    page: int = 1,
+    zoom: float = 1.5,
+    prefer_mode: str = "",
+    prefetch_extra: int = 2,
+    lang: str = "en",
+) -> dict[str, Any]:
+    pref = str(prefer_mode or "").strip().lower()
+    cached_pdf, cached_via = _lookup_cached_office_file(src_path, raw_bytes, ext, "pdf")
+    can_conv = _can_convert_office_ext(ext)
+
+    def _attach_pdf_extras(payload: dict[str, Any], conv_path: Path, via_name: str) -> dict[str, Any]:
+        payload.update({
+            "name": meta.get("name") or payload.get("name"),
+            "path": meta.get("path") or "",
+            "ext": meta.get("ext") or ext.lstrip("."),
+            "size": meta.get("size", payload.get("size")),
+            "sizeText": meta.get("sizeText", payload.get("sizeText")),
+            "mtime": meta.get("mtime", payload.get("mtime")),
+            "convertedFrom": ext.lstrip("."),
+            "convertedVia": via_name or "ms_office",
+            "convertedPath": str(conv_path).replace("\\", "/"),
+            "supportsFastMode": True,
+        })
+        if ext == ".pptx":
+            notes = _extract_pptx_notes_fast(src_path, raw_bytes)
+            if notes:
+                payload["slideNotes"] = notes
+        return payload
+
+    def _build_fast(layout_pending: bool) -> dict[str, Any]:
+        data = raw_bytes if raw_bytes is not None else (src_path.read_bytes() if src_path is not None else b"")
+        if ext == ".pptx":
+            out = _render_pptx_bytes(data, meta)
+        else:
+            out = _render_docx_bytes(data, meta, lang=lang)
+        out["canRenderLayout"] = bool(can_conv or cached_pdf is not None)
+        out["hasCachedLayout"] = cached_pdf is not None
+        out["layoutPending"] = bool(layout_pending)
+        if layout_pending:
+            _trigger_office_bg_convert(src_path, data if raw_bytes is not None else None, ext, "pdf")
+        return out
+
+    if pref == "fast":
+        return _build_fast(False)
+
+    if pref == "layout":
+        conv_path, via, reason, detail = _await_or_convert_office_file(src_path, raw_bytes, ext, "pdf")
+        if conv_path is None:
+            raise RuntimeError(detail or reason or "Office layout conversion failed")
+        payload = _render_pdf_page(
+            conv_path,
+            page=page,
+            zoom=zoom,
+            include_toc=True,
+            prefetch_extra=prefetch_extra,
+            lang=lang,
+        )
+        return _attach_pdf_extras(payload, conv_path, via)
+
+    # Default open (""): instant 1:1 PDF when cached, otherwise instant fast view + background layoutPending
+    if cached_pdf is not None:
+        payload = _render_pdf_page(
+            cached_pdf,
+            page=page,
+            zoom=zoom,
+            include_toc=True,
+            prefetch_extra=prefetch_extra,
+            lang=lang,
+        )
+        return _attach_pdf_extras(payload, cached_pdf, cached_via)
+
+    return _build_fast(can_conv)
+
+
+_LATEX_COMPILER_CACHE: dict[str, Any] = {"checked": False, "info": None}
+
+
+def _find_latex_compilers() -> dict[str, Any]:
+    if _LATEX_COMPILER_CACHE["checked"] and isinstance(_LATEX_COMPILER_CACHE["info"], dict):
+        return _LATEX_COMPILER_CACHE["info"]
+    compilers: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    for name in LATEX_COMPILER_NAMES:
+        found = shutil.which(name) or ""
+        if not found and sys.platform == "win32":
+            extra_cands = [
+                Path(rf"C:\texlive\2026\bin\windows\{name}.exe"),
+                Path(rf"C:\texlive\2025\bin\windows\{name}.exe"),
+                Path(rf"C:\texlive\2024\bin\windows\{name}.exe"),
+                Path(rf"D:\texlive\2026\bin\windows\{name}.exe"),
+                Path(rf"D:\texlive\2025\bin\windows\{name}.exe"),
+                Path(rf"D:\texlive\2024\bin\windows\{name}.exe"),
+                Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "MiKTeX" / "miktex" / "bin" / "x64" / f"{name}.exe",
+            ]
+            for c in extra_cands:
+                try:
+                    if c.is_file():
+                        found = str(c)
+                        break
+                except OSError:
+                    continue
+        if found and name not in seen_names:
+            seen_names.add(name)
+            compilers.append({"name": name, "path": found})
+    info = {
+        "available": len(compilers) > 0,
+        "preferred": compilers[0]["name"] if compilers else "",
+        "compilers": compilers,
+    }
+    _LATEX_COMPILER_CACHE["checked"] = True
+    _LATEX_COMPILER_CACHE["info"] = info
+    return info
+
+
+def _extract_latex_outline(text: str) -> tuple[list[dict[str, Any]], int]:
+    outline: list[dict[str, Any]] = []
+    math_count = 0
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        # Strip unescaped % comments
+        clean = re.sub(r"(?<!\\)%.*$", "", raw_line)
+        if not clean.strip():
+            continue
+        for m in LATEX_OUTLINE_RE.finditer(clean):
+            cmd = m.group(1)
+            raw_title = m.group(2).strip()
+            title = re.sub(r"\\[a-zA-Z]+\*?\s*", "", raw_title)
+            title = title.replace("{", "").replace("}", "").strip() or raw_title
+            outline.append({
+                "level": LATEX_OUTLINE_LEVELS.get(cmd, 2),
+                "cmd": cmd,
+                "title": title[:160],
+                "line": line_no,
+            })
+        math_count += len(LATEX_MATH_ENV_RE.findall(clean))
+        math_count += len(re.findall(r"\$\$[^$]+\$\$", clean))
+        math_count += len(re.findall(r"\\\[", clean))
+        math_count += len(re.findall(r"(?<!\\)\$(?!\$)[^$\n]+(?<!\\)\$", clean))
+    return outline[:200], math_count
+
+
+def _render_latex_bytes(
+    raw: bytes,
+    meta: dict[str, Any],
+    lang: str = "en",
+) -> dict[str, Any]:
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"LaTeX 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"LaTeX file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    text = _decode_text_bytes(raw)
+    outline, math_count = _extract_latex_outline(text)
+    comp_info = _find_latex_compilers()
+    digest = _sha256_bytes(raw)[:16]
+    cached_pdf = ""
+    for comp in comp_info.get("compilers") or []:
+        cand = CACHE_DIR / f"tex_{digest}_{comp['name']}.pdf"
+        if cand.is_file() and cand.stat().st_size > 0:
+            cached_pdf = str(cand).replace("\\", "/")
+            break
+    return {
+        "kind": "latex",
+        **meta,
+        "source": text[:MAX_LATEX_SOURCE_CHARS],
+        "truncated": len(text) > MAX_LATEX_SOURCE_CHARS,
+        "lineCount": text.count("\n") + (1 if text else 0),
+        "outline": outline,
+        "outlineCount": len(outline),
+        "mathCount": math_count,
+        "latexCompiler": {
+            "available": bool(comp_info.get("available")),
+            "preferred": str(comp_info.get("preferred") or ""),
+            "names": [c["name"] for c in (comp_info.get("compilers") or [])],
+        },
+        "hasCompiledPdf": bool(cached_pdf),
+        "compiledPdfPath": cached_pdf,
+    }
+
+
+def _render_latex_file(p: Path, lang: str = "en") -> dict[str, Any]:
+    if p.stat().st_size > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"LaTeX 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"LaTeX file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    raw = p.read_bytes()
+    out = _render_latex_bytes(raw, _file_meta(p), lang=lang)
+    try:
+        digest = _file_digest16_cached(p)
+        comp_info = _find_latex_compilers()
+        for comp in comp_info.get("compilers") or []:
+            cand = CACHE_DIR / f"tex_{digest}_{comp['name']}.pdf"
+            if cand.is_file() and cand.stat().st_size > 0:
+                out["hasCompiledPdf"] = True
+                out["compiledPdfPath"] = str(cand).replace("\\", "/")
+                break
+    except OSError:
+        pass
+    return out
+
+
+def _extract_latex_error_log(log_path: Path) -> str:
+    if not log_path.is_file():
+        return ""
+    try:
+        content = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = content.splitlines()
+    hits: list[str] = []
+    for idx, ln in enumerate(lines):
+        if ln.startswith("! "):
+            hits.append(ln)
+            for nxt in lines[idx + 1: idx + 4]:
+                if nxt.strip():
+                    hits.append(nxt)
+            if len(hits) >= 12:
+                break
+    if hits:
+        return "\n".join(hits)[:600]
+    return "\n".join(lines[-10:])[:600]
+
+
+def _compile_latex_to_pdf(
+    src_path: Path | None,
+    raw_bytes: bytes | None,
+    compiler_name: str = "",
+    lang: str = "en",
+) -> tuple[Path | None, str, str]:
+    """Return (pdf_path, compiler_used, error_msg). Never writes into source directory."""
+    comp_info = _find_latex_compilers()
+    compilers: list[dict[str, str]] = list(comp_info.get("compilers") or [])
+    if not compilers:
+        return None, "", _tr(
+            lang,
+            "未检测到本地 LaTeX 编译器（xelatex / pdflatex / lualatex / tectonic）。",
+            "No local LaTeX compiler detected (xelatex / pdflatex / lualatex / tectonic).",
+        )
+    chosen = compilers[0]
+    req = str(compiler_name or "").strip().lower()
+    if req:
+        for c in compilers:
+            if c["name"] == req:
+                chosen = c
+                break
+    c_name = chosen["name"]
+    c_path = chosen["path"]
+
+    try:
+        cache_dir = _ensure_cache_dir()
+        if raw_bytes is None and src_path is not None and src_path.is_file():
+            raw_bytes = src_path.read_bytes()
+        if raw_bytes is None:
+            return None, c_name, _tr(lang, "找不到 LaTeX 源文件。", "LaTeX source file not found.")
+        digest = _sha256_bytes(raw_bytes)[:16]
+        cached_pdf = cache_dir / f"tex_{digest}_{c_name}.pdf"
+        if cached_pdf.is_file() and cached_pdf.stat().st_size > 0:
+            try:
+                os.utime(cached_pdf, None)
+            except OSError:
+                pass
+            return cached_pdf, c_name, ""
+
+        with tempfile.TemporaryDirectory(prefix="dv_tex_", dir=str(cache_dir)) as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            if src_path is not None and src_path.is_file():
+                job_stem = src_path.stem
+                target_input = src_path
+                run_cwd = src_path.parent
+            else:
+                job_stem = "document"
+                target_input = tmp_path / "document.tex"
+                target_input.write_bytes(raw_bytes)
+                run_cwd = tmp_path
+
+            if c_name == "tectonic":
+                cmd = [c_path, "--outdir", str(tmp_path), str(target_input)]
+            else:
+                cmd = [
+                    c_path,
+                    "-no-shell-escape",
+                    "-interaction=nonstopmode",
+                    "-halt-on-error",
+                    f"-output-directory={tmp_path}",
+                    f"-jobname={job_stem}",
+                    str(target_input),
+                ]
+            kwargs: dict[str, Any] = {
+                "cwd": str(run_cwd),
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "timeout": LATEX_TIMEOUT_SEC,
+                "check": False,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(cmd, **kwargs)
+            produced = tmp_path / f"{job_stem}.pdf"
+            if not produced.is_file():
+                pdfs = list(tmp_path.glob("*.pdf"))
+                produced = pdfs[0] if pdfs else produced
+            if not produced.is_file() or produced.stat().st_size <= 0:
+                log_err = _extract_latex_error_log(tmp_path / f"{job_stem}.log")
+                if not log_err:
+                    log_err = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()[-500:]
+                return None, c_name, log_err or f"exit code {proc.returncode}"
+
+            tmp_target = cached_pdf.with_suffix(".pdf.tmp")
+            shutil.copy2(produced, tmp_target)
+            tmp_target.replace(cached_pdf)
+            _prune_cache_dir()
+            return cached_pdf, c_name, ""
+    except subprocess.TimeoutExpired:
+        return None, c_name, _tr(
+            lang,
+            f"编译超时（>{LATEX_TIMEOUT_SEC}s）。",
+            f"Compilation timed out (>{LATEX_TIMEOUT_SEC}s).",
+        )
+    except Exception as exc:
+        return None, c_name, str(exc)[:400]
+
+
+def _json_stats(obj: Any, max_nodes: int = 200_000) -> dict[str, Any]:
+    root_type = (
+        "object" if isinstance(obj, dict)
+        else "array" if isinstance(obj, list)
+        else "string" if isinstance(obj, str)
+        else "boolean" if isinstance(obj, bool)
+        else "number" if isinstance(obj, (int, float))
+        else "null"
+    )
+    nodes = 0
+    max_depth = 0
+    stack: list[tuple[Any, int]] = [(obj, 1)]
+    while stack:
+        cur, depth = stack.pop()
+        nodes += 1
+        if depth > max_depth:
+            max_depth = depth
+        if nodes >= max_nodes:
+            break
+        if isinstance(cur, dict):
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+    top_count = len(obj) if isinstance(obj, (dict, list)) else 1
+    return {
+        "rootType": root_type,
+        "topCount": top_count,
+        "nodeCount": nodes,
+        "maxDepth": max_depth,
+        "truncated": nodes >= max_nodes,
+    }
+
+
+def _render_json_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> dict[str, Any]:
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"JSON 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"JSON file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    text = _decode_text_bytes(raw)
+    line_count = text.count("\n") + (1 if text else 0)
+    try:
+        parsed = json.loads(text)
+        pretty = json.dumps(parsed, ensure_ascii=False, indent=2)
+        stats = _json_stats(parsed)
+        return {
+            "kind": "json",
+            **meta,
+            "valid": True,
+            "parseError": "",
+            "source": text[:MAX_JSON_SOURCE_CHARS],
+            "pretty": pretty[:MAX_JSON_SOURCE_CHARS],
+            "truncated": len(text) > MAX_JSON_SOURCE_CHARS or len(pretty) > MAX_JSON_SOURCE_CHARS,
+            "lineCount": line_count,
+            "stats": stats,
+        }
+    except json.JSONDecodeError as exc:
+        err_msg = _tr(
+            lang,
+            f"JSON 解析失败（第 {exc.lineno} 行，第 {exc.colno} 列）：{exc.msg}",
+            f"JSON parse error (line {exc.lineno}, column {exc.colno}): {exc.msg}",
+        )
+        return {
+            "kind": "json",
+            **meta,
+            "valid": False,
+            "parseError": err_msg,
+            "source": text[:MAX_JSON_SOURCE_CHARS],
+            "pretty": "",
+            "truncated": len(text) > MAX_JSON_SOURCE_CHARS,
+            "lineCount": line_count,
+            "stats": {"rootType": "invalid", "topCount": 0, "nodeCount": 0, "maxDepth": 0, "truncated": False},
+        }
+
+
+def _render_json_file(p: Path, lang: str = "en") -> dict[str, Any]:
+    if p.stat().st_size > MAX_TEXT_FILE_BYTES:
+        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
+        raise ValueError(_tr(
+            lang,
+            f"JSON 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
+            f"JSON file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
+        ))
+    return _render_json_bytes(p.read_bytes(), _file_meta(p), lang=lang)
+
+
+def _stream_jsonl_lines(
+    line_iter: Any,
+    meta: dict[str, Any],
+    row_offset: int = 0,
+    query: str = "",
+    lang: str = "en",
+) -> dict[str, Any]:
+    clean_query = str(query or "").strip()
+    q_low = clean_query.lower()
+    start = max(0, int(row_offset or 0))
+
+    total_lines = 0
+    filtered_lines = 0
+    total_error_count = 0
+    scan_truncated = False
+
+    page_records: list[dict[str, Any]] = []
+    tail_buf: deque[tuple[int, str]] = deque(maxlen=JSONL_PAGE_ROWS)
+
+    for idx, raw_line in enumerate(line_iter):
+        if idx >= MAX_JSONL_SCAN_LINES:
+            scan_truncated = True
+            break
+        line = str(raw_line).rstrip("\r\n")
+        if not line.strip():
+            continue
+        total_lines += 1
+        if q_low and q_low not in line.lower():
+            continue
+        match_pos = filtered_lines
+        filtered_lines += 1
+        line_no = idx + 1
+        if start <= match_pos < start + JSONL_PAGE_ROWS:
+            try:
+                parsed = json.loads(line)
+                page_records.append({
+                    "line": line_no,
+                    "valid": True,
+                    "parsed": parsed,
+                    "raw": line[:8000],
+                    "rawTruncated": len(line) > 8000,
+                    "error": "",
+                })
+            except json.JSONDecodeError as exc:
+                total_error_count += 1
+                page_records.append({
+                    "line": line_no,
+                    "valid": False,
+                    "parsed": None,
+                    "raw": line[:8000],
+                    "rawTruncated": len(line) > 8000,
+                    "error": f"Line {line_no}, col {exc.colno}: {exc.msg}",
+                })
+        else:
+            # Lightweight bad-line check isn't skipped for small lines to give accurate count
+            if len(line) <= 65536:
+                try:
+                    json.loads(line)
+                except json.JSONDecodeError:
+                    total_error_count += 1
+        tail_buf.append((line_no, line))
+
+    clamped_start = start
+    if filtered_lines > 0 and start >= filtered_lines:
+        clamped_start = max(0, ((filtered_lines - 1) // JSONL_PAGE_ROWS) * JSONL_PAGE_ROWS)
+        tail_len = filtered_lines - clamped_start
+        if tail_len <= len(tail_buf):
+            page_records = []
+            for line_no, line in list(tail_buf)[-tail_len:]:
+                try:
+                    parsed = json.loads(line)
+                    page_records.append({
+                        "line": line_no,
+                        "valid": True,
+                        "parsed": parsed,
+                        "raw": line[:8000],
+                        "rawTruncated": len(line) > 8000,
+                        "error": "",
+                    })
+                except json.JSONDecodeError as exc:
+                    page_records.append({
+                        "line": line_no,
+                        "valid": False,
+                        "parsed": None,
+                        "raw": line[:8000],
+                        "rawTruncated": len(line) > 8000,
+                        "error": f"Line {line_no}, col {exc.colno}: {exc.msg}",
+                    })
+    elif filtered_lines == 0:
+        clamped_start = 0
+
+    col_order: list[str] = []
+    col_seen: set[str] = set()
+    page_error_count = 0
+    for rec in page_records:
+        if not rec["valid"]:
+            page_error_count += 1
+            continue
+        p = rec["parsed"]
+        if isinstance(p, dict):
+            for k in p.keys():
+                ks = str(k)
+                if ks not in col_seen and len(col_order) < 40:
+                    col_seen.add(ks)
+                    col_order.append(ks)
+
+    empty_hint = ""
+    if filtered_lines == 0:
+        if total_lines == 0:
+            empty_hint = _tr(lang, "JSONL 文件为空", "This JSONL file is empty")
+        else:
+            empty_hint = _tr(
+                lang,
+                f"未找到匹配记录（共 {total_lines} 条非空行）",
+                f"No matching records (out of {total_lines} non-empty lines)",
+            )
+
+    return {
+        "kind": "jsonl",
+        **meta,
+        "records": page_records,
+        "columns": col_order,
+        "rowOffset": clamped_start,
+        "pageSize": JSONL_PAGE_ROWS,
+        "totalLines": total_lines,
+        "filteredLines": filtered_lines,
+        "pageErrorCount": page_error_count,
+        "totalErrorCount": total_error_count,
+        "activeQuery": clean_query,
+        "emptyHint": empty_hint,
+        "scanTruncated": scan_truncated,
+    }
+
+
+def _read_jsonl_bytes(
+    raw: bytes,
+    meta: dict[str, Any],
+    row_offset: int = 0,
+    query: str = "",
+    lang: str = "en",
+) -> dict[str, Any]:
+    text = _decode_text_bytes(raw)
+    return _stream_jsonl_lines(io.StringIO(text, newline=""), meta=meta, row_offset=row_offset, query=query, lang=lang)
+
+
+def _read_jsonl(
+    p: Path,
+    row_offset: int = 0,
+    query: str = "",
+    lang: str = "en",
+) -> dict[str, Any]:
+    with p.open("rb") as fb:
+        sample = fb.read(65536)
+    enc = _detect_text_encoding(sample)
+    with p.open("r", encoding=enc, errors="replace", newline="") as ft:
+        return _stream_jsonl_lines(ft, meta=_file_meta(p), row_offset=row_offset, query=query, lang=lang)
+
+
 def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
+    Presentation, MSO_SHAPE_TYPE = _get_pptx()
     prs = Presentation(io.BytesIO(raw))
+    slide_aspect = 16.0 / 9.0
+    try:
+        sw = float(prs.slide_width or 0)
+        sh = float(prs.slide_height or 0)
+        if sw > 0 and sh > 0:
+            slide_aspect = max(0.5, min(3.0, round(sw / sh, 4)))
+    except Exception:
+        pass
     slides_out: list[dict[str, Any]] = []
     total_img_bytes = 0
     for idx, slide in enumerate(prs.slides, start=1):
@@ -1648,6 +3823,7 @@ def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
         "kind": "pptx",
         **meta,
         "slideCount": len(slides_out),
+        "slideAspect": slide_aspect,
         "slides": slides_out,
     }
 
@@ -1660,6 +3836,7 @@ def _render_image_bytes(raw: bytes, meta: dict[str, Any], ext: str, lang: str = 
     low_ext = str(ext or "").lower()
     st_size = len(raw)
     if low_ext in {".tiff", ".tif"} or (low_ext != ".svg" and st_size > MAX_PREVIEW_IMAGE_BYTES):
+        pymupdf = _get_pymupdf()
         with pymupdf.open(stream=raw, filetype=low_ext.lstrip(".") or "png") as doc:
             if doc.page_count <= 0:
                 raise ValueError(_tr(lang, "图片文件不包含可渲染页面。", "This image file contains no renderable pages."))
@@ -1723,6 +3900,16 @@ def _ext_to_kind(ext: str) -> str:
         return "html"
     if low in MERMAID_EXTS:
         return "mermaid"
+    if low == ".json":
+        return "json"
+    if low == ".jsonl":
+        return "jsonl"
+    if low in LATEX_EXTS:
+        return "latex"
+    if low in CONVERT_SHEET_EXTS:
+        return "spreadsheet"
+    if low in CONVERT_DOC_EXTS:
+        return "pdf"
     return low.lstrip(".")
 
 
@@ -1737,6 +3924,8 @@ def _load_blob_payload(
     query: str = "",
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
+    prefer_mode: str = "",
+    blob_key: str = "",
 ) -> dict[str, Any]:
     ext = Path(str(name or "")).suffix.lower()
     if ext not in SUPPORTED_EXTS:
@@ -1749,9 +3938,28 @@ def _load_blob_payload(
     if ext in IMAGE_EXTS:
         return _render_image_bytes(raw, meta, ext, lang=lang)
     if ext == ".pdf":
-        return _render_pdf_bytes(raw, meta, page=page, zoom=zoom, include_toc=True, lang=lang)
-    if ext == ".docx":
-        return _render_docx_bytes(raw, meta, lang=lang)
+        return _render_pdf_bytes(
+            raw,
+            meta,
+            page=page,
+            zoom=zoom,
+            include_toc=True,
+            blob_key=blob_key,
+            prefetch_extra=2,
+            lang=lang,
+        )
+    if ext in OFFICE_LAYOUT_EXTS:
+        return _render_office_layout_or_fast(
+            local_path,
+            raw,
+            meta,
+            ext,
+            page=page,
+            zoom=zoom,
+            prefer_mode=prefer_mode,
+            prefetch_extra=2,
+            lang=lang,
+        )
     if ext == ".xlsx":
         return _read_xlsx_bytes(
             raw,
@@ -1782,14 +3990,32 @@ def _load_blob_payload(
             column_filters=column_filters,
             lang=lang,
         )
-    if ext == ".pptx":
-        return _render_pptx_bytes(raw, meta)
     if ext in MARKDOWN_EXTS:
         return _render_text_markup_bytes(raw, meta, kind="markdown", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
     if ext in HTML_EXTS:
         return _render_text_markup_bytes(raw, meta, kind="html", max_chars=MAX_HTML_SOURCE_CHARS, lang=lang)
     if ext in MERMAID_EXTS:
         return _render_text_markup_bytes(raw, meta, kind="mermaid", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
+    if ext == ".json":
+        return _render_json_bytes(raw, meta, lang=lang)
+    if ext == ".jsonl":
+        return _read_jsonl_bytes(raw, meta, row_offset=row_offset, query=query, lang=lang)
+    if ext in LATEX_EXTS:
+        return _render_latex_bytes(raw, meta, lang=lang)
+    if ext in CONVERT_EXTS:
+        return _render_converted_office(
+            local_path,
+            raw,
+            meta,
+            ext,
+            page=page,
+            zoom=zoom,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
 
 
@@ -1802,6 +4028,7 @@ def _load_doc_payload(
     query: str = "",
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
+    prefer_mode: str = "",
 ) -> dict[str, Any]:
     if not p.exists() or not p.is_file():
         raise FileNotFoundError(_tr(lang, f"文件不存在：{p}", f"File not found: {p}"))
@@ -1815,9 +4042,19 @@ def _load_doc_payload(
     if ext in IMAGE_EXTS:
         return _render_image(p, lang=lang)
     if ext == ".pdf":
-        return _render_pdf_page(p, page=page, zoom=zoom, include_toc=True, lang=lang)
-    if ext == ".docx":
-        return _render_docx(p, lang=lang)
+        return _render_pdf_page(p, page=page, zoom=zoom, include_toc=True, prefetch_extra=2, lang=lang)
+    if ext in OFFICE_LAYOUT_EXTS:
+        return _render_office_layout_or_fast(
+            p,
+            None,
+            _file_meta(p),
+            ext,
+            page=page,
+            zoom=zoom,
+            prefer_mode=prefer_mode,
+            prefetch_extra=2,
+            lang=lang,
+        )
     if ext == ".xlsx":
         return _read_xlsx(
             p,
@@ -1845,25 +4082,47 @@ def _load_doc_payload(
             column_filters=column_filters,
             lang=lang,
         )
-    if ext == ".pptx":
-        return _render_pptx(p)
     if ext in MARKDOWN_EXTS:
         return _render_text_markup_file(p, kind="markdown", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
     if ext in HTML_EXTS:
         return _render_text_markup_file(p, kind="html", max_chars=MAX_HTML_SOURCE_CHARS, lang=lang)
     if ext in MERMAID_EXTS:
         return _render_text_markup_file(p, kind="mermaid", max_chars=MAX_MARKUP_SOURCE_CHARS, lang=lang)
+    if ext == ".json":
+        return _render_json_file(p, lang=lang)
+    if ext == ".jsonl":
+        return _read_jsonl(p, row_offset=row_offset, query=query, lang=lang)
+    if ext in LATEX_EXTS:
+        return _render_latex_file(p, lang=lang)
+    if ext in CONVERT_EXTS:
+        return _render_converted_office(
+            p,
+            None,
+            _file_meta(p),
+            ext,
+            page=page,
+            zoom=zoom,
+            sheet=sheet,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+        )
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
 
 
-def _ok_result(text: str, structured: dict[str, Any]) -> types.CallToolResult:
+def _ok_result(text: str, structured: dict[str, Any]) -> Any:
+    if _IS_WORKER_MODE:
+        return _WorkerResult(structured, is_error=False)
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=text)],
         structuredContent=structured,
     )
 
 
-def _err_result(message: str) -> types.CallToolResult:
+def _err_result(message: str) -> Any:
+    if _IS_WORKER_MODE:
+        return _WorkerResult({"ok": False, "error": message}, is_error=True)
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=message)],
         structuredContent={"ok": False, "error": message},
@@ -1878,13 +4137,22 @@ def _err_result(message: str) -> types.CallToolResult:
     meta={"ui": {"prefersBorder": False}},
 )
 def app_html() -> str:
-    return APP_HTML_PATH.read_text(encoding="utf-8")
+    try:
+        mtime = APP_HTML_PATH.stat().st_mtime
+        if _APP_HTML_CACHE["mtime"] == mtime and _APP_HTML_CACHE["text"]:
+            return _APP_HTML_CACHE["text"]
+        text = APP_HTML_PATH.read_text(encoding="utf-8")
+        _APP_HTML_CACHE["mtime"] = mtime
+        _APP_HTML_CACHE["text"] = text
+        return text
+    except Exception:
+        return APP_HTML_PATH.read_text(encoding="utf-8")
 
 
 @mcp.tool(
     name="open_document",
     title="Doc & Image Viewer",
-    description="Open and preview local images (.svg rendered as graphics by default, .png/.jpg/.webp/.gif/.bmp/.ico/.tiff), PDF (.pdf), Word (.docx), Excel (.xlsx/.csv/.tsv with search and column filtering), PPT (.pptx), Markdown (.md/.markdown with offline Mermaid), HTML (.html/.htm sandboxed), or Mermaid (.mmd/.mermaid) files inline in Antigravity chat and sync the active viewer panel. Defaults to files associated with the current conversation.",
+    description="Open and preview local images (.svg, .png, .jpg, .webp, .gif, .bmp, .ico, .tiff), PDF (.pdf), Word (.docx), Excel (.xlsx/.csv/.tsv with search & column filtering), PPT (.pptx), Markdown (.md/.markdown with offline Mermaid), HTML (.html/.htm sandboxed), Mermaid (.mmd/.mermaid), JSON/JSONL (.json/.jsonl), LaTeX (.tex/.ltx), and WPS/ODF/Legacy Office (.doc/.xls/.ppt/.wps/.dps/.et/.odt/.ods via LibreOffice when installed) inline in Antigravity chat and sync the active viewer panel.",
     meta=INLINE_META,
 )
 def open_document(
@@ -1970,7 +4238,7 @@ def open_document(
                     doc_data = {"kind": "image", **meta, "isSvg": ext == ".svg", "deferred": True}
                     needs_full_load = True
             elif ext == ".pdf":
-                rendered = _render_pdf_page(target, page=effective_page, zoom=1.0, include_toc=True, lang=eff_lang)
+                rendered = _render_pdf_page(target, page=effective_page, zoom=1.0, include_toc=True, prefetch_extra=0, lang=eff_lang)
                 img_url = rendered.get("imageDataUrl", "")
                 if len(img_url) > MAX_OPEN_DOC_IMAGE_URL_LEN:
                     rendered.pop("imageDataUrl", None)
@@ -1979,6 +4247,53 @@ def open_document(
                     rendered["pageText"] = rendered["pageText"][:20_000]
                     needs_full_load = True
                 doc_data = rendered
+            elif ext in OFFICE_LAYOUT_EXTS:
+                cached_pdf, cached_via = _lookup_cached_office_file(target, None, ext, "pdf")
+                meta = _file_meta(target)
+                if cached_pdf is not None:
+                    rendered = _render_pdf_page(
+                        cached_pdf,
+                        page=effective_page,
+                        zoom=1.25,
+                        include_toc=True,
+                        prefetch_extra=0,
+                        lang=eff_lang,
+                    )
+                    rendered.update({
+                        "name": meta["name"],
+                        "path": meta["path"],
+                        "ext": meta["ext"],
+                        "size": meta["size"],
+                        "sizeText": meta["sizeText"],
+                        "mtime": meta["mtime"],
+                        "convertedFrom": ext.lstrip("."),
+                        "convertedVia": cached_via or "ms_office",
+                        "convertedPath": str(cached_pdf).replace("\\", "/"),
+                        "supportsFastMode": True,
+                    })
+                    if ext == ".pptx":
+                        notes = _extract_pptx_notes_fast(target, None)
+                        if notes:
+                            rendered["slideNotes"] = notes
+                    if len(rendered.get("imageDataUrl", "")) > MAX_OPEN_DOC_IMAGE_URL_LEN:
+                        rendered.pop("imageDataUrl", None)
+                        needs_full_load = True
+                    elif len(rendered.get("pageText", "")) > 20_000:
+                        rendered["pageText"] = rendered["pageText"][:20_000]
+                        needs_full_load = True
+                    doc_data = rendered
+                else:
+                    # Start background 1:1 pre-conversion immediately while returning fast placeholder.
+                    _trigger_office_bg_convert(target, None, ext, "pdf")
+                    doc_data = {
+                        "kind": _ext_to_kind(ext),
+                        **meta,
+                        "deferred": True,
+                    }
+                    needs_full_load = True
+            elif ext in (MARKUP_EXTS | {".json"} | LATEX_EXTS) and target.stat().st_size <= 256 * 1024:
+                doc_data = _load_doc_payload(target, lang=eff_lang)
+                needs_full_load = False
             elif ext in {".xlsx", ".csv", ".tsv"} and (str(query or "").strip() or _normalize_column_filters(column_filters)):
                 rendered = _load_doc_payload(
                     target,
@@ -2087,7 +4402,7 @@ def app_list_conversations(workspace: str = "") -> types.CallToolResult:
 @mcp.tool(
     name="app_list_docs",
     title="List conversation or workspace documents",
-    description="List supported image, PDF, Word, Excel, CSV, TSV, PPT, Markdown, HTML, and Mermaid files in a conversation or workspace directory.",
+    description="List supported image, PDF, Office, WPS/ODF, Markdown, HTML, Mermaid, JSON/JSONL, and LaTeX files in a conversation or workspace directory.",
     meta=APP_ONLY_META,
 )
 def app_list_docs(workspace: str = "", conversation_id: str = "", scope: str = "", lang: str = "") -> types.CallToolResult:
@@ -2140,6 +4455,7 @@ def app_load_doc(
     query: str = "",
     column_filters: dict[str, str] | None = None,
     lang: str = "",
+    prefer_mode: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
     try:
@@ -2156,6 +4472,7 @@ def app_load_doc(
             query=query,
             column_filters=column_filters,
             lang=eff_lang,
+            prefer_mode=prefer_mode,
         )
         _record_recent(file_path=p)
         return _ok_result(f"loaded {p.name}", {"ok": True, "document": payload})
@@ -2166,7 +4483,7 @@ def app_load_doc(
 @mcp.tool(
     name="view_file",
     title="Doc & Image Viewer",
-    description="Default file viewer entrypoint for all 22 supported image, PDF, Office, Markdown, HTML, and Mermaid formats.",
+    description="Default file viewer entrypoint for supported image, PDF, Office, WPS/ODF, Legacy Office, Markdown, HTML, and Mermaid formats.",
     meta=FILE_META,
 )
 def view_file(file: dict[str, Any] | None = None) -> types.CallToolResult:
@@ -2179,15 +4496,9 @@ def view_file(file: dict[str, Any] | None = None) -> types.CallToolResult:
         if not fname and ruri:
             fname = Path(unquote(urlparse(ruri).path or "")).name
         ws = _resolve_workspace()
-        convs = _list_conversations(30)
-        eff_scope, eff_cid = _resolve_scope_and_conv("conversation", "", convs)
-        docs = _scan_conversation_docs(eff_cid, ws, lang=eff_lang) if eff_scope == "conversation" and eff_cid else _scan_docs(ws)
-        fb_path, matched_cid = _resolve_matching_local_file(
-            fname,
-            size_hint=-1,
-            workspace=ws,
-            convs=convs,
-        )
+        # Fast path: do NOT synchronously call LS ListConversations or scan transcripts/workspace.
+        # The file viewer sidebar starts collapsed; frontend loads the file immediately via
+        # resourceUri and resolves local path / sidebar lists lazily in the background.
         return _ok_result(
             _tr(eff_lang, f"正在打开：{fname or '文件'}", f"Opening: {fname or 'file'}"),
             {
@@ -2196,13 +4507,13 @@ def view_file(file: dict[str, Any] | None = None) -> types.CallToolResult:
                 "fileEntry": {
                     "name": fname,
                     "resourceUri": ruri,
-                    "fallbackPath": str(fb_path).replace("\\", "/") if fb_path else "",
+                    "fallbackPath": "",
                 },
-                "scope": eff_scope,
-                "conversationId": matched_cid or eff_cid,
-                "conversations": convs,
+                "scope": "conversation",
+                "conversationId": "",
+                "conversations": [],
                 "workspace": str(ws).replace("\\", "/"),
-                "docs": docs,
+                "docs": [],
                 "recentFiles": [x.replace("\\", "/") for x in state.get("recentFiles", [])[:10]],
                 "sidebarWidth": _get_sidebar_width(state),
                 "language": _get_lang_pref(state),
@@ -2271,23 +4582,15 @@ def app_put_blob_chunk(
                 f"文件大小超过内存预览上限（{_format_size(MAX_SINGLE_BLOB_BYTES)}）。",
                 f"File exceeds in-memory preview limit ({_format_size(MAX_SINGLE_BLOB_BYTES)}).",
             ))
-        ws = _resolve_workspace()
-        convs = _list_conversations(20)
-        local_path, matched_cid = _resolve_matching_local_file(
-            name,
-            raw_bytes=raw,
-            workspace=ws,
-            convs=convs,
-        )
-        _put_blob_cache(key, name, raw, local_path=local_path, matched_cid=matched_cid)
+        _put_blob_cache(key, name, raw, local_path=None, matched_cid="")
         return _ok_result(
             f"uploaded {len(raw)} bytes",
             {
                 "ok": True,
                 "complete": True,
                 "size": len(raw),
-                "matchedPath": str(local_path).replace("\\", "/") if local_path else "",
-                "matchedConversationId": matched_cid,
+                "matchedPath": "",
+                "matchedConversationId": "",
             },
         )
     except Exception as exc:
@@ -2311,6 +4614,7 @@ def app_load_blob(
     query: str = "",
     column_filters: dict[str, str] | None = None,
     lang: str = "",
+    prefer_mode: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
     try:
@@ -2325,16 +4629,10 @@ def app_load_blob(
                     f"文件大小超过内存预览上限（{_format_size(MAX_SINGLE_BLOB_BYTES)}）。",
                     f"File exceeds in-memory preview limit ({_format_size(MAX_SINGLE_BLOB_BYTES)}).",
                 ))
-            ws = _resolve_workspace()
-            convs = _list_conversations(20)
-            local_path, matched_cid = _resolve_matching_local_file(
-                name,
-                raw_bytes=raw,
-                workspace=ws,
-                convs=convs,
-            )
-            eff_name = name or (local_path.name if local_path else _tr(eff_lang, "未命名文件", "Untitled"))
-            _put_blob_cache(key, eff_name, raw, local_path=local_path, matched_cid=matched_cid)
+            eff_name = name or _tr(eff_lang, "未命名文件", "Untitled")
+            local_path = None
+            matched_cid = ""
+            _put_blob_cache(key, eff_name, raw, local_path=None, matched_cid="")
         else:
             entry = _get_blob_cache(key)
             if entry is None:
@@ -2358,6 +4656,8 @@ def app_load_blob(
             query=query,
             column_filters=column_filters,
             lang=eff_lang,
+            prefer_mode=prefer_mode,
+            blob_key=key,
         )
         payload["blobKey"] = key
         if local_path is not None:
@@ -2374,6 +4674,9 @@ def app_load_blob(
         return _err_result(_tr(eff_lang, f"读取内存文档失败：{exc}", f"Failed to load in-memory document: {exc}"))
 
 
+_RESOLVE_MISS_CACHE: dict[tuple[str, int], float] = {}
+
+
 @mcp.tool(
     name="app_resolve_local_file",
     title="Resolve local path for file viewer resource",
@@ -2388,23 +4691,43 @@ def app_resolve_local_file(
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang()
     try:
+        clean_name = Path(str(name or "")).name.lower()
+        miss_key = (clean_name, int(size if size is not None else -1))
+        now = time.time()
+        if clean_name and now - float(_RESOLVE_MISS_CACHE.get(miss_key, 0.0)) < 60.0:
+            return _ok_result(
+                f"cached miss {name}",
+                {"ok": True, "path": "", "mtime": "", "conversationId": "", "docs": None},
+            )
         head_bytes = base64.b64decode(head_b64) if head_b64 else None
         ws = _resolve_workspace(workspace)
-        convs = _list_conversations(20)
+        # Fast path: match recentFiles and workspace WITHOUT calling _list_conversations (saves ~1.15s!)
         local_path, matched_cid = _resolve_matching_local_file(
             name,
             size_hint=size,
             head_bytes=head_bytes,
             workspace=ws,
-            convs=convs,
+            convs=[],
         )
+        # Slow fallback only if not found in recentFiles or workspace
+        if local_path is None:
+            convs = _list_conversations(5)
+            local_path, matched_cid = _resolve_matching_local_file(
+                name,
+                size_hint=size,
+                head_bytes=head_bytes,
+                workspace=ws,
+                convs=convs,
+            )
         mtime = ""
-        docs_out: list[dict[str, Any]] | None = None
         if local_path is not None:
+            _RESOLVE_MISS_CACHE.pop(miss_key, None)
             _record_recent(file_path=local_path)
             mtime = _file_meta(local_path)["mtime"]
-            if matched_cid:
-                docs_out = _scan_conversation_docs(matched_cid, ws, lang=eff_lang)
+        else:
+            if len(_RESOLVE_MISS_CACHE) > 200:
+                _RESOLVE_MISS_CACHE.clear()
+            _RESOLVE_MISS_CACHE[miss_key] = now
         return _ok_result(
             f"resolved {name}",
             {
@@ -2412,7 +4735,7 @@ def app_resolve_local_file(
                 "path": str(local_path).replace("\\", "/") if local_path else "",
                 "mtime": mtime,
                 "conversationId": matched_cid,
-                "docs": docs_out,
+                "docs": None,
             },
         )
     except Exception as exc:
@@ -2428,23 +4751,26 @@ def app_resolve_local_file(
 def app_get_pdf_batch(
     path: str = "",
     start_page: int = 1,
-    count: int = 3,
-    zoom: float = 1.25,
+    count: int = 5,
+    zoom: float = 1.5,
     blob_key: str = "",
     lang: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
     try:
-        clamped_zoom = max(0.5, min(2.5, float(zoom or 1.25)))
-        batch_count = max(1, min(4, int(count or 3)))
+        clamped_zoom = max(0.5, min(3.0, float(zoom or 1.5)))
+        batch_count = max(1, min(6, int(count or 5)))
         pages: list[dict[str, Any]] = []
 
-        doc_ctx: Any = None
+        src_path: Path | None = None
+        raw_bytes: bytes | None = None
+        eff_blob_key = ""
         display_path = ""
         if blob_key:
             entry = _get_blob_cache(blob_key)
             if entry is not None:
-                doc_ctx = pymupdf.open(stream=entry["data"], filetype="pdf")
+                raw_bytes = entry["data"]
+                eff_blob_key = blob_key
                 lp = entry.get("localPath")
                 display_path = str(lp).replace("\\", "/") if lp else ""
             elif not path:
@@ -2453,32 +4779,38 @@ def app_get_pdf_batch(
                     {"ok": False, "cacheMiss": True, "error": _tr(eff_lang, "内存缓存已过期", "In-memory cache expired")},
                 )
 
-        if doc_ctx is None:
+        if raw_bytes is None:
             ws = _resolve_workspace()
             p = _normalize_local_path(path, base_dir=ws)
             if p is None or not p.is_file():
                 return _err_result(_tr(eff_lang, f"找不到 PDF 文件：{path}", f"PDF file not found: {path}"))
             if p.suffix.lower() != ".pdf":
                 return _err_result(_tr(eff_lang, "批量渲染仅适用于 PDF 文件。", "Batch rendering is only supported for PDF files."))
-            doc_ctx = pymupdf.open(str(p))
+            src_path = p
             display_path = str(p).replace("\\", "/")
 
-        with doc_ctx as doc:
-            total = doc.page_count
-            start_idx = max(0, min(max(0, total - 1), int(start_page or 1) - 1))
-            end_idx = min(total, start_idx + batch_count)
+        pymupdf = _get_pymupdf()
+
+        def _render_batch(doc: Any) -> int:
+            total_pg = doc.page_count
+            start_idx = max(0, min(max(0, total_pg - 1), int(start_page or 1) - 1))
+            end_idx = min(total_pg, start_idx + batch_count)
+            mat = pymupdf.Matrix(clamped_zoom, clamped_zoom)
             for idx in range(start_idx, end_idx):
                 pg = doc[idx]
-                pix = pg.get_pixmap(matrix=pymupdf.Matrix(clamped_zoom, clamped_zoom), alpha=False)
-                b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                pix = pg.get_pixmap(matrix=mat, alpha=False)
+                img_url, _ = _pixmap_to_data_url(pix)
                 pages.append(
                     {
                         "page": idx + 1,
                         "width": pix.width,
                         "height": pix.height,
-                        "imageDataUrl": f"data:image/png;base64,{b64}",
+                        "imageDataUrl": img_url,
                     }
                 )
+            return total_pg
+
+        total = _with_pdf_doc(src_path, raw_bytes, eff_blob_key, _render_batch)
         return _ok_result(
             f"rendered {len(pages)} pages",
             {"ok": True, "path": display_path, "pageCount": total, "pages": pages},
@@ -2560,6 +4892,141 @@ def app_save_prefs(sidebar_width: int = 0, language: str = "") -> types.CallTool
 
 
 @mcp.tool(
+    name="app_compile_latex",
+    title="Compile LaTeX to cached PDF",
+    description="Compile a local or cached LaTeX (.tex/.ltx) file to PDF inside plugin_data/doc-viewer/cache using -no-shell-escape and return the rendered first page.",
+    meta=APP_ONLY_META,
+)
+def app_compile_latex(
+    path: str = "",
+    blob_key: str = "",
+    compiler: str = "",
+    page: int = 1,
+    zoom: float = 1.5,
+    lang: str = "",
+) -> types.CallToolResult:
+    eff_lang = _resolve_lang(lang)
+    try:
+        src_path: Path | None = None
+        raw_bytes: bytes | None = None
+        meta: dict[str, Any] = {}
+        if path:
+            ws = _resolve_workspace()
+            cand = _normalize_local_path(path, base_dir=ws)
+            if cand is None or not cand.is_file():
+                return _err_result(_tr(eff_lang, f"找不到 LaTeX 文件：{path}", f"LaTeX file not found: {path}"))
+            if cand.suffix.lower() not in LATEX_EXTS:
+                return _err_result(_tr(eff_lang, "仅支持编译 .tex / .ltx 文件。", "Only .tex / .ltx files can be compiled."))
+            src_path = cand
+            meta = _file_meta(cand)
+        elif blob_key:
+            entry = _get_blob_cache(blob_key)
+            if entry is None:
+                return _ok_result(
+                    "cache miss",
+                    {"ok": False, "cacheMiss": True, "error": _tr(eff_lang, "内存缓存已过期", "In-memory cache expired")},
+                )
+            raw_bytes = entry["data"]
+            lp = entry.get("localPath")
+            src_path = lp if lp is not None and lp.is_file() else None
+            meta = _bytes_meta(str(entry.get("name") or "document.tex"), len(raw_bytes), local_path=src_path, lang=eff_lang)
+        else:
+            return _err_result(_tr(eff_lang, "请提供文件路径或 blob_key。", "Please provide a file path or blob_key."))
+
+        pdf_path, comp_used, err_msg = _compile_latex_to_pdf(src_path, raw_bytes, compiler_name=compiler, lang=eff_lang)
+        if pdf_path is None:
+            return _err_result(_tr(
+                eff_lang,
+                f"LaTeX 编译失败（{comp_used or '无编译器'}）：{err_msg}",
+                f"LaTeX compile failed ({comp_used or 'no compiler'}): {err_msg}",
+            ))
+        rendered = _render_pdf_page(pdf_path, page=page, zoom=zoom, include_toc=True, lang=eff_lang)
+        rendered.update({
+            "name": meta.get("name") or rendered.get("name"),
+            "path": meta.get("path") or "",
+            "ext": meta.get("ext") or "tex",
+            "size": meta.get("size", rendered.get("size")),
+            "sizeText": meta.get("sizeText", rendered.get("sizeText")),
+            "mtime": meta.get("mtime", rendered.get("mtime")),
+            "compiledFrom": "latex",
+            "compiledVia": comp_used,
+            "compiledPdfPath": str(pdf_path).replace("\\", "/"),
+            "blobKey": blob_key or "",
+        })
+        return _ok_result(
+            _tr(eff_lang, f"已通过 {comp_used} 编译预览 PDF", f"Compiled PDF preview with {comp_used}"),
+            {"ok": True, "document": rendered, "compiler": comp_used},
+        )
+    except Exception as exc:
+        return _err_result(_tr(eff_lang, f"编译 LaTeX 失败：{exc}", f"Failed to compile LaTeX: {exc}"))
+
+
+@mcp.tool(
+    name="app_get_mermaid_js",
+    title="Load offline Mermaid bundle on demand",
+    description="Return the local vendor/mermaid.min.js bundle so app.html stays small and fast for non-Mermaid files.",
+    meta=APP_ONLY_META,
+)
+def app_get_mermaid_js() -> types.CallToolResult:
+    try:
+        mpath = PLUGIN_ROOT / "vendor" / "mermaid.min.js"
+        if not mpath.is_file():
+            return _ok_result("missing", {"ok": False, "missing": True, "error": "mermaid.min.js not found"})
+        mtime = mpath.stat().st_mtime
+        if _MERMAID_JS_CACHE["mtime"] == mtime and _MERMAID_JS_CACHE["text"]:
+            text = _MERMAID_JS_CACHE["text"]
+        else:
+            text = mpath.read_text(encoding="utf-8")
+            _MERMAID_JS_CACHE["mtime"] = mtime
+            _MERMAID_JS_CACHE["text"] = text
+        return _ok_result("ok", {"ok": True, "js": text})
+    except Exception as exc:
+        return _err_result(f"Failed to load mermaid.min.js: {exc}")
+
+
+@mcp.tool(
+    name="app_search_pdf",
+    title="Search text across PDF pages",
+    description="Case-insensitive full-text search across a cached PDF (including 1:1 rendered PPT/Word/LaTeX PDFs).",
+    meta=APP_ONLY_META,
+)
+def app_search_pdf(
+    path: str = "",
+    blob_key: str = "",
+    query: str = "",
+    max_hits: int = 120,
+    lang: str = "",
+) -> types.CallToolResult:
+    eff_lang = _resolve_lang(lang)
+    try:
+        src_path: Path | None = None
+        raw_bytes: bytes | None = None
+        eff_blob_key = ""
+        if blob_key and not path:
+            entry = _get_blob_cache(blob_key)
+            if entry is None:
+                return _ok_result(
+                    "cache miss",
+                    {"ok": False, "cacheMiss": True, "error": _tr(eff_lang, "内存缓存已过期", "In-memory cache expired")},
+                )
+            raw_bytes = entry["data"]
+            eff_blob_key = blob_key
+        else:
+            ws = _resolve_workspace()
+            p = _normalize_local_path(path, base_dir=ws)
+            if p is None or not p.is_file():
+                return _err_result(_tr(eff_lang, f"找不到 PDF 文件：{path}", f"PDF file not found: {path}"))
+            if p.suffix.lower() != ".pdf":
+                return _err_result(_tr(eff_lang, "全文搜索仅适用于 PDF 文件。", "Full-text search is only supported for PDF files."))
+            src_path = p
+
+        res = _with_pdf_doc(src_path, raw_bytes, eff_blob_key, lambda doc: _search_pdf_doc(doc, query, max_hits=max_hits))
+        return _ok_result(f"matched {res.get('matchedPages', 0)} pages", res)
+    except Exception as exc:
+        return _err_result(_tr(eff_lang, f"搜索 PDF 失败：{exc}", f"Failed to search PDF: {exc}"))
+
+
+@mcp.tool(
     name="app_check_sync",
     title="Check conversation sync state",
     description="Check conversation file list and current preview sync state.",
@@ -2593,7 +5060,10 @@ def _run_worker() -> None:
         "app_get_pdf_batch": app_get_pdf_batch,
         "app_open_in_system": app_open_in_system,
         "app_save_prefs": app_save_prefs,
+        "app_get_mermaid_js": app_get_mermaid_js,
         "app_check_sync": app_check_sync,
+        "app_compile_latex": app_compile_latex,
+        "app_search_pdf": app_search_pdf,
     }
 
     for raw in sys.stdin:

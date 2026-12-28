@@ -1,15 +1,15 @@
 {
   "name": "doc-viewer",
   "displayName": "Doc & Image Viewer",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "author": "LeoSU12138",
   "homepage": "https://github.com/LeoSU12138/agy-docview",
   "repository": "https://github.com/LeoSU12138/agy-docview",
-  "description": "Unified offline viewer for PDF, Word, Excel/CSV/TSV (with cross-column search & multi-column filtering), PowerPoint, Markdown (with offline Mermaid), sandboxed HTML, Mermaid diagrams, and local images in Antigravity, with bilingual Auto / Chinese / English UI and Chat / Workspace switching.",
+  "description": "Unified offline viewer for 34 local formats in Antigravity: images, PDF (with full-text search & lazy scroll), Word/PPT (1:1 cached layout via LibreOffice or Windows MS Office/WPS COM, speaker notes & DOCX outline), Excel/CSV/TSV (search & column filters), WPS/ODF/Legacy Office, Markdown (offline Mermaid), sandboxed HTML, Mermaid, JSON/JSONL, and LaTeX (optional offline PDF compile), with cursor-anchored zoom, keyboard shortcuts, and bilingual Auto / Chinese / English UI.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Doc & Image Viewer",
-    "Preview and search Excel, CSV, PDF, Markdown, or HTML files from this conversation",
-    "Render and inspect the generated Mermaid diagram, SVG, or PNG image in the viewer"
+    "Preview and search Excel, CSV, JSON, JSONL, PDF, Markdown, or HTML files from this conversation",
+    "Inspect LaTeX outline/source or compile a PDF preview, and view Mermaid diagrams or local images"
   ]
 }

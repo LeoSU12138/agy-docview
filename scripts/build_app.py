@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_HTML = ROOT / "app.html"
 UI_JS = ROOT / "src" / "ui.js"
 VENDOR_DIR = ROOT / "vendor"
-VENDOR_FILES = ("marked.min.js", "mermaid.min.js")
+VENDOR_FILES = ("marked.min.js",)
 
 UV_START_MARKER = "var uv=Ng(()=>{gg();"
 LICENSE_MARKER = "/*! Bundled license information:"
@@ -276,6 +276,23 @@ V150_CSS = f"""{CSS_START_MARKER}
     flex: 1;
     border: none;
     background: transparent;
+    transform-origin: top left;
+  }}
+  .dv-html-scroll {{
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+  }}
+  .dv-zoom-readout {{
+    min-width: 44px;
+    text-align: center;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--dv-fg-sec);
+    padding: 0 2px;
+    user-select: none;
   }}
 
   /* Mermaid standalone preview */
@@ -295,6 +312,588 @@ V150_CSS = f"""{CSS_START_MARKER}
     max-height: calc(100vh - 200px);
     width: auto;
     height: auto;
+  }}
+
+  /* v1.6.0 badges */
+  .dv-badge-json {{ background: #d97706; }}
+  .dv-badge-tex {{ background: #0f766e; }}
+  .dv-badge-legacy {{ background: #7c3aed; }}
+
+  /* JSON tree viewer */
+  .dv-json-tree {{
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+    padding: 14px 18px;
+    background: #ffffff;
+    border: 1px solid var(--dv-border);
+    border-radius: 8px;
+    overflow: auto;
+    color: #1f2328;
+  }}
+  .dv-json-row {{
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }}
+  .dv-json-row:hover {{ background: #f1f5f9; }}
+  .dv-json-toggle {{
+    flex: 0 0 16px;
+    width: 16px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+  }}
+  .dv-json-toggle:hover {{ color: #0f172a; }}
+  .dv-json-indent {{ display: inline-block; flex: 0 0 auto; }}
+  .dv-json-key {{ color: #0f4c81; font-weight: 600; }}
+  .dv-json-str {{ color: #047857; }}
+  .dv-json-num {{ color: #1d4ed8; }}
+  .dv-json-bool {{ color: #7c3aed; font-weight: 600; }}
+  .dv-json-null {{ color: #64748b; font-style: italic; }}
+  .dv-json-punct {{ color: #64748b; }}
+  .dv-json-summary {{ color: #64748b; font-size: 11.5px; font-style: italic; }}
+  .dv-json-copy-path {{
+    opacity: 0;
+    margin-left: 6px;
+    padding: 0 5px;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #475569;
+    font-size: 10.5px;
+    cursor: pointer;
+    line-height: 1.5;
+    flex: 0 0 auto;
+  }}
+  .dv-json-row:hover .dv-json-copy-path,
+  .dv-json-copy-path:focus {{ opacity: 1; }}
+  .dv-json-copy-path:hover {{ border-color: #2563eb; color: #2563eb; }}
+
+  /* JSONL viewer */
+  .dv-jsonl-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 18px;
+  }}
+  .dv-jsonl-card {{
+    background: #ffffff;
+    border: 1px solid var(--dv-border);
+    border-radius: 8px;
+    overflow: hidden;
+  }}
+  .dv-jsonl-card.invalid {{
+    border-color: #ef4444;
+    background: #fef2f2;
+  }}
+  .dv-jsonl-card-head {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 12px;
+    cursor: pointer;
+  }}
+  .dv-jsonl-card.invalid .dv-jsonl-card-head {{
+    background: #fee2e2;
+    border-bottom-color: #fca5a5;
+  }}
+  .dv-jsonl-line-no {{
+    font-family: ui-monospace, Consolas, monospace;
+    font-weight: 600;
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+  }}
+  .dv-jsonl-preview {{
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    color: #334155;
+  }}
+  .dv-jsonl-card-body {{
+    padding: 8px 12px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+  }}
+  .dv-jsonl-err-pill {{
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--dv-bg-danger);
+    color: var(--dv-fg-danger);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }}
+  .dv-jsonl-bad-row td {{
+    background: #fef2f2 !important;
+    color: #b91c1c;
+  }}
+
+  /* LaTeX viewer */
+  .dv-tex-layout {{
+    display: flex;
+    gap: 12px;
+    height: calc(100vh - 150px);
+    min-height: 400px;
+  }}
+  .dv-tex-outline {{
+    flex: 0 0 230px;
+    overflow-y: auto;
+    background: #f8fafc;
+    border: 1px solid var(--dv-border);
+    border-radius: 8px;
+    padding: 8px;
+  }}
+  .dv-tex-outline-title {{
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #475569;
+    padding: 4px 6px 8px;
+    border-bottom: 1px solid #e2e8f0;
+    margin-bottom: 6px;
+  }}
+  .dv-tex-outline-item {{
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: #1f2328;
+    font-size: 12px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    line-height: 1.4;
+  }}
+  .dv-tex-outline-item:hover {{ background: #e2e8f0; }}
+  .dv-tex-outline-ln {{
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+  }}
+  .dv-tex-code-wrap {{
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    background: #ffffff;
+    border: 1px solid var(--dv-border);
+    border-radius: 8px;
+    padding: 10px 0;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
+  }}
+  .dv-tex-line {{
+    display: flex;
+    padding: 0 14px 0 0;
+    white-space: pre;
+  }}
+  .dv-tex-line.highlight {{
+    background: #fef9c3;
+  }}
+  .dv-tex-ln {{
+    flex: 0 0 48px;
+    padding-right: 10px;
+    text-align: right;
+    color: #94a3b8;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }}
+  .dv-tex-code {{ flex: 1; color: #1f2328; }}
+  .dv-tex-cmd {{ color: #0f4c81; font-weight: 600; }}
+  .dv-tex-env {{ color: #7c3aed; font-weight: 600; }}
+  .dv-tex-comment {{ color: #64748b; font-style: italic; }}
+  .dv-tex-math {{ color: #b45309; background: #fffbeb; border-radius: 2px; }}
+  .dv-tex-brace {{ color: #047857; }}
+
+  /* Office fallback card */
+  .dv-fallback-card {{
+    max-width: 560px;
+    margin: 48px auto;
+    padding: 28px 32px;
+    background: #ffffff;
+    border: 1px solid var(--dv-border);
+    border-radius: 12px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+  }}
+  .dv-fallback-title {{
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f172a;
+  }}
+  .dv-fallback-msg {{
+    font-size: 13px;
+    line-height: 1.6;
+    color: #475569;
+  }}
+  .dv-fallback-meta {{
+    font-size: 12px;
+    color: #64748b;
+  }}
+  .dv-fallback-actions {{
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: 6px;
+  }}
+  .dv-converted-pill {{
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--dv-bg-info);
+    color: var(--dv-fg-info);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }}
+
+  /* Keep spreadsheet horizontal scrollbar always visible at bottom of viewport */
+  .dv-viewport.dv-viewport-sheet {{
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 10px 12px;
+    gap: 8px;
+  }}
+  .dv-viewport.dv-viewport-sheet > .dv-sheet-wrap {{
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    overflow: auto;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table {{
+    border-collapse: separate;
+    border-spacing: 0;
+    border-top: 1px solid #d0d7de;
+    border-left: 1px solid #d0d7de;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table th,
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table td {{
+    border-top: none;
+    border-left: none;
+    border-right: 1px solid #d0d7de;
+    border-bottom: 1px solid #d0d7de;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table thead tr:first-child th {{
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: #f1f5f9;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-col-filter-row th {{
+    position: sticky;
+    top: 38px;
+    z-index: 2;
+    background: #f8fafc;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-row-idx {{
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: #f8fafc;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table thead .dv-row-idx {{
+    z-index: 4;
+    background: #e2e8f0;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table {{
+    font-size: calc(12px * var(--dv-sheet-zoom, 1));
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table th,
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table td {{
+    padding: calc(4px * var(--dv-sheet-zoom, 1)) calc(8px * var(--dv-sheet-zoom, 1));
+    line-height: 1.4;
+    position: relative;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-col-resizer {{
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 6px;
+    height: 100%;
+    cursor: col-resize;
+    user-select: none;
+    touch-action: none;
+    z-index: 5;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-col-resizer:hover,
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-col-resizer.dragging {{
+    background: rgba(37, 99, 235, 0.45);
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-row-resizer {{
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5px;
+    cursor: row-resize;
+    user-select: none;
+    touch-action: none;
+    z-index: 5;
+  }}
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-row-resizer:hover,
+  .dv-viewport.dv-viewport-sheet .dv-sheet-table .dv-row-resizer.dragging {{
+    background: rgba(37, 99, 235, 0.45);
+  }}
+  body.dv-col-resizing,
+  body.dv-col-resizing * {{ cursor: col-resize !important; user-select: none !important; }}
+  body.dv-row-resizing,
+  body.dv-row-resizing * {{ cursor: row-resize !important; user-select: none !important; }}
+  .dv-pager-group {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }}
+  .dv-page-input {{
+    width: 56px;
+    height: 26px;
+    padding: 2px 4px;
+    text-align: center;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .dv-pdf-stack {{
+    width: max-content;
+    min-width: 100%;
+  }}
+  .dv-pdf-card {{
+    max-width: none;
+    flex-shrink: 0;
+    box-shadow: 0 3px 14px rgba(15, 23, 42, 0.10);
+  }}
+  .dv-pdf-page-slot {{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f8fafc;
+    min-height: 120px;
+    max-width: none;
+    flex-shrink: 0;
+    overflow: hidden;
+  }}
+  .dv-pdf-page-slot.loaded {{
+    background: #ffffff;
+    min-height: 0;
+  }}
+  .dv-pdf-page-slot .dv-pdf-img {{
+    width: 100%;
+    height: auto;
+    display: block;
+    max-width: none;
+  }}
+  .dv-pdf-single-img,
+  .dv-pdf-single-img.fit {{
+    max-width: none;
+  }}
+  .dv-img-stage {{
+    justify-content: flex-start;
+    align-items: flex-start;
+  }}
+  .dv-img-view,
+  .dv-mmd-stage-svg {{
+    margin: auto;
+    flex-shrink: 0;
+  }}
+  .dv-viewport.dv-viewport-stage {{
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 12px;
+    gap: 8px;
+  }}
+  .dv-viewport.dv-viewport-stage > .dv-img-stage {{
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    overflow: auto;
+  }}
+  .dv-ppt-stack .dv-slide-card {{
+    width: calc(820px * var(--dv-ppt-zoom, 1));
+    max-width: none;
+    flex-shrink: 0;
+    font-size: calc(13px * var(--dv-ppt-zoom, 1));
+    padding: calc(22px * var(--dv-ppt-zoom, 1)) calc(28px * var(--dv-ppt-zoom, 1));
+  }}
+  .dv-ppt-stack .dv-slide-title {{
+    font-size: calc(18px * var(--dv-ppt-zoom, 1));
+  }}
+  .dv-ppt-stack .dv-slide-img {{
+    max-height: calc(460px * var(--dv-ppt-zoom, 1));
+  }}
+  .dv-ppt-stack .dv-docx-table,
+  .dv-ppt-stack .dv-slide-notes {{
+    font-size: calc(12px * var(--dv-ppt-zoom, 1));
+  }}
+  .dv-paper {{
+    max-width: calc(860px * var(--dv-doc-zoom, 1));
+    font-size: calc(13px * var(--dv-doc-zoom, 1));
+  }}
+  .dv-plain-pre,
+  .dv-json-tree,
+  .dv-jsonl-card-body,
+  .dv-tex-code-wrap {{
+    font-size: calc(12.5px * var(--dv-doc-zoom, 1));
+  }}
+  .dv-pdf-placeholder {{
+    font-size: 12px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }}
+  .dv-docx-body {{
+    padding: 40px 52px;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", "Calibri", sans-serif;
+    line-height: 1.72;
+    box-shadow: 0 3px 14px rgba(15, 23, 42, 0.09);
+  }}
+  .dv-docx-body table {{
+    border-collapse: collapse;
+    width: 100%;
+    margin: 14px 0;
+    font-size: 12.5px;
+  }}
+  .dv-docx-body th, .dv-docx-body td {{
+    border: 1px solid #cbd5e1;
+    padding: 7px 10px;
+  }}
+  .dv-slide-card {{
+    aspect-ratio: var(--dv-slide-aspect, auto);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    box-shadow: 0 3px 14px rgba(15, 23, 42, 0.10);
+  }}
+
+  /* Top subtle progress bar */
+  .dv-progress-bar {{
+    position: relative;
+    height: 2px;
+    width: 100%;
+    overflow: hidden;
+    flex: 0 0 2px;
+    background: transparent;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+    pointer-events: none;
+  }}
+  .dv-progress-bar.active {{
+    opacity: 1;
+    background: rgba(37, 99, 235, 0.14);
+  }}
+  .dv-progress-bar.active::after {{
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -38%;
+    width: 38%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, #2563eb, transparent);
+    animation: dvProgressSlide 1.15s ease-in-out infinite;
+  }}
+  @keyframes dvProgressSlide {{
+    0% {{ left: -38%; }}
+    100% {{ left: 100%; }}
+  }}
+
+  /* PDF full-text search controls */
+  .dv-pdf-search-box {{
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }}
+  .dv-pdf-search-input {{
+    width: 148px;
+    flex: 0 0 auto;
+    height: 26px;
+    padding: 2px 8px;
+    font-size: 12px;
+  }}
+  .dv-pdf-search-nav {{
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }}
+  .dv-pdf-search-hit-bar {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    font-size: 11.5px;
+    color: var(--dv-fg-sec);
+    background: #eff6ff;
+    border-bottom: 1px solid #bfdbfe;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }}
+  .dv-pdf-search-snippet {{
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #1f2328;
+  }}
+
+  /* 1:1 PPT speaker notes card below slide */
+  .dv-pdf-slide-note {{
+    border-top: 1px solid #e2e8f0;
+    background: #fffbeb;
+    color: #451a03;
+    padding: 8px 14px;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-width: none;
+  }}
+
+  /* DOCX outline side panel layout */
+  .dv-docx-layout {{
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    max-width: 100%;
+  }}
+  .dv-docx-outline {{
+    flex: 0 0 220px;
+    position: sticky;
+    top: 8px;
+    max-height: calc(100vh - 170px);
+    overflow-y: auto;
+    background: #f8fafc;
+    border: 1px solid var(--dv-border);
+    border-radius: 8px;
+    padding: 8px;
+  }}
+  .dv-docx-layout > .dv-paper {{
+    flex: 1 1 auto;
+    min-width: 0;
   }}
 {CSS_END_MARKER}
 """
