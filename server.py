@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import codecs
 import concurrent.futures
 import csv
 import ctypes
@@ -15,6 +16,7 @@ import os
 import re
 import shutil
 import stat as stat_mod
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,8 +25,9 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from collections import OrderedDict, deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -89,6 +92,7 @@ CACHE_DIR = STATE_DIR / "cache"
 MAX_CACHE_DIR_BYTES = 200 * 1024 * 1024
 APP_DATA_DIR = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or (Path.home() / ".gemini" / "antigravity"))
 BRAIN_DIR = APP_DATA_DIR / "brain"
+BRAIN_DIR_RESOLVED = BRAIN_DIR.resolve(strict=False)
 CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_~-]{0,127}$")
 USER_REQUEST_RE = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
 CONTEXT_SUMMARY_USER_RE = re.compile(r"#\s*User Requests\s*\n(.*?)(?:\n#|\Z)", re.DOTALL | re.IGNORECASE)
@@ -151,6 +155,11 @@ JSONL_PAGE_ROWS = 100
 MAX_SPREADSHEET_SCAN_ROWS = 200_000
 MAX_JSONL_SCAN_LINES = 200_000
 MAX_SHEET_COLS = 100
+MAX_SHEET_CELL_CHARS = 4000
+try:
+    csv.field_size_limit(4 * 1024 * 1024)
+except (OverflowError, ValueError):
+    pass
 MAX_OPEN_DOC_IMAGE_URL_LEN = 320_000
 MAX_DOCX_HTML_LEN = 6_000_000
 MAX_SINGLE_IMAGE_BYTES = 1_500_000
@@ -312,12 +321,38 @@ def _default_workspace_path() -> Path:
     return Path.home().resolve()
 
 
+_STATE_CACHE: dict[str, Any] = {"mtime_ns": -1, "size": -1, "data": None}
+
+
+def _copy_state(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    if isinstance(out.get("recentFiles"), list):
+        out["recentFiles"] = list(out["recentFiles"])
+    if isinstance(out.get("convSelections"), dict):
+        out["convSelections"] = dict(out["convSelections"])
+    return out
+
+
 def _load_state() -> dict[str, Any]:
     try:
-        if STATE_FILE.is_file():
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
+        st = STATE_FILE.stat()
+        cached = _STATE_CACHE.get("data")
+        if (
+            isinstance(cached, dict)
+            and _STATE_CACHE["mtime_ns"] == st.st_mtime_ns
+            and _STATE_CACHE["size"] == st.st_size
+        ):
+            return _copy_state(cached)
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _STATE_CACHE["mtime_ns"] = st.st_mtime_ns
+            _STATE_CACHE["size"] = st.st_size
+            _STATE_CACHE["data"] = data
+            return _copy_state(data)
+    except OSError:
+        _STATE_CACHE["mtime_ns"] = -1
+        _STATE_CACHE["size"] = -1
+        _STATE_CACHE["data"] = None
     except Exception:
         pass
     return {"recentWorkspace": str(_default_workspace_path()), "recentFiles": [], "language": "auto"}
@@ -329,6 +364,15 @@ def _save_state(state: dict[str, Any]) -> None:
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(STATE_FILE)
+        try:
+            st = STATE_FILE.stat()
+            _STATE_CACHE["mtime_ns"] = st.st_mtime_ns
+            _STATE_CACHE["size"] = st.st_size
+            _STATE_CACHE["data"] = _copy_state(state)
+        except OSError:
+            _STATE_CACHE["mtime_ns"] = -1
+            _STATE_CACHE["size"] = -1
+            _STATE_CACHE["data"] = None
     except Exception:
         pass
 
@@ -548,15 +592,29 @@ def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, A
     return result
 
 
+_VALID_CONV_ID_CACHE: dict[str, bool] = {}
+_CONV_LIST_CACHE: dict[str, Any] = {"ts": 0.0, "key": None, "data": []}
+
+
 def _is_valid_conv_id(cid: str) -> bool:
     if not cid or not isinstance(cid, str) or not CONV_ID_RE.match(cid):
         return False
+    cached = _VALID_CONV_ID_CACHE.get(cid)
+    if cached is not None:
+        return cached
+    cand = BRAIN_DIR / cid
     try:
-        brain_root = BRAIN_DIR.resolve()
-        cand = (BRAIN_DIR / cid).resolve()
-        return cand != brain_root and brain_root in cand.parents
+        if not os.path.islink(cand):
+            ok = True
+        else:
+            rp = cand.resolve()
+            ok = rp != BRAIN_DIR_RESOLVED and BRAIN_DIR_RESOLVED in rp.parents
     except Exception:
-        return False
+        ok = False
+    if len(_VALID_CONV_ID_CACHE) >= 512:
+        _VALID_CONV_ID_CACHE.clear()
+    _VALID_CONV_ID_CACHE[cid] = ok
+    return ok
 
 
 _APP_HTML_CACHE: dict[str, Any] = {"mtime": -1.0, "text": ""}
@@ -710,8 +768,17 @@ def _extract_transcript_title(transcript_file: Path) -> tuple[str, bool]:
 
 def _list_conversations(limit: int = 30) -> list[dict[str, Any]]:
     ls_map = _fetch_ls_conversations(limit=40)
-    if not BRAIN_DIR.is_dir():
+    try:
+        b_st = BRAIN_DIR.stat()
+        if not stat_mod.S_ISDIR(b_st.st_mode):
+            return []
+        b_mtime_ns = b_st.st_mtime_ns
+    except OSError:
         return []
+    now = time.time()
+    cache_key = (b_mtime_ns, int(limit), float(_LS_CONV_CACHE.get("ts", 0.0)))
+    if (now - float(_CONV_LIST_CACHE["ts"])) < 3.0 and _CONV_LIST_CACHE["key"] == cache_key:
+        return [dict(x) for x in _CONV_LIST_CACHE["data"]]
     candidates: list[tuple[float, Path, Path]] = []
     try:
         entries = list(os.scandir(BRAIN_DIR))
@@ -788,7 +855,11 @@ def _list_conversations(limit: int = 30) -> list[dict[str, Any]]:
             if any(x["id"] == item["id"] for x in merged):
                 continue
             merged.append(item)
-    return merged[:limit]
+    result = merged[:limit]
+    _CONV_LIST_CACHE["ts"] = now
+    _CONV_LIST_CACHE["key"] = cache_key
+    _CONV_LIST_CACHE["data"] = [dict(x) for x in result]
+    return result
 
 
 def _unwrap_arg(val: Any) -> Any:
@@ -1344,12 +1415,53 @@ _PDF_MEM_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 _PDF_CACHE_LOCK = threading.RLock()
 
 
+MAX_PREVIEW_IMAGE_PIXELS = 4_200_000
+MAX_PREVIEW_IMAGE_DIM = 6000.0
+
+
+def _compute_image_preview_scale(w: float, h: float) -> float:
+    ww = max(float(w or 0.0), 1.0)
+    hh = max(float(h or 0.0), 1.0)
+    dim_scale = min(1.0, MAX_PREVIEW_IMAGE_DIM / max(ww, hh))
+    area_scale = min(1.0, (MAX_PREVIEW_IMAGE_PIXELS / max(ww * hh, 1.0)) ** 0.5)
+    return min(dim_scale, area_scale)
+
+
+def _fast_png_from_pixmap(pix: Any, level: int = 1) -> bytes:
+    n = int(getattr(pix, "n", 0) or 0)
+    if n not in (1, 3, 4):
+        return pix.tobytes("png")
+    w = int(pix.width)
+    h = int(pix.height)
+    stride = w * n
+    step = stride + 1
+    samples = memoryview(pix.samples)
+    raw = bytearray(step * h)
+    mv = memoryview(raw)
+    for y in range(h):
+        base = y * step
+        raw[base] = 0
+        mv[base + 1 : base + step] = samples[y * stride : (y + 1) * stride]
+    comp = zlib.compress(raw, level)
+    ctype = 2 if n == 3 else (6 if n == 4 else 0)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF)
+        + struct.pack(">I", len(comp)) + b"IDAT" + comp + struct.pack(">I", zlib.crc32(b"IDAT" + comp) & 0xFFFFFFFF)
+        + b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+
+
 def _pixmap_to_data_url(pix: Any) -> tuple[str, int]:
-    png_bytes = pix.tobytes("png")
-    if len(png_bytes) > 240_000:
+    try:
+        png_bytes = _fast_png_from_pixmap(pix, level=1)
+    except Exception:
+        png_bytes = pix.tobytes("png")
+    if len(png_bytes) > 320_000:
         try:
-            jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
-            if 0 < len(jpg_bytes) < len(png_bytes) * 0.60:
+            jpg_bytes = pix.tobytes("jpeg", jpg_quality=88)
+            if 0 < len(jpg_bytes) < len(png_bytes) * 0.55:
                 b64 = base64.b64encode(jpg_bytes).decode("ascii")
                 return f"data:image/jpeg;base64,{b64}", len(jpg_bytes)
         except Exception:
@@ -1908,6 +2020,10 @@ def _resolve_column_filters(
     return resolved, has_unmatched_col
 
 
+def _clip_sheet_row(vals: list[str]) -> list[str]:
+    return [c if len(c) <= MAX_SHEET_CELL_CHARS else (c[:MAX_SHEET_CELL_CHARS] + "…") for c in vals]
+
+
 def _stream_filter_rows(
     row_iter: Any,
     meta: dict[str, Any],
@@ -1918,12 +2034,14 @@ def _stream_filter_rows(
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
     scan_limit: int = MAX_SPREADSHEET_SCAN_ROWS,
+    source_size: int | None = None,
+    preset_scan_truncated: bool = False,
 ) -> dict[str, Any]:
     clean_query = str(query or "").strip()
     q_low = clean_query.lower()
     clean_filters = _normalize_column_filters(column_filters)
     start = max(0, int(row_offset or 0))
-    eff_size = int(meta.get("size") or 0)
+    eff_size = int(source_size) if source_size is not None else int(meta.get("size") or 0)
     is_large_sheet = eff_size > LARGE_FILE_THRESHOLD_BYTES
     eff_limit = min(int(scan_limit or MAX_SPREADSHEET_SCAN_ROWS), LARGE_SHEET_PREVIEW_ROWS) if is_large_sheet else int(scan_limit or MAX_SPREADSHEET_SCAN_ROWS)
 
@@ -1934,7 +2052,7 @@ def _stream_filter_rows(
     total_rows = 0
     filtered_rows = 0
     max_cols = 0
-    scan_truncated = False
+    scan_truncated = bool(preset_scan_truncated)
 
     page_rows: list[list[str]] = []
     page_row_nums: list[int] = []
@@ -1967,10 +2085,11 @@ def _stream_filter_rows(
 
         match_pos = filtered_rows
         filtered_rows += 1
+        clipped = _clip_sheet_row(vals)
         if start <= match_pos < start + CSV_PAGE_ROWS:
-            page_rows.append(vals)
+            page_rows.append(clipped)
             page_row_nums.append(idx + 1)
-        tail_buf.append((idx + 1, vals))
+        tail_buf.append((idx + 1, clipped))
 
     clamped_start = start
     if filtered_rows > 0 and start >= filtered_rows:
@@ -2002,7 +2121,7 @@ def _stream_filter_rows(
         "activeSheet": active_sheet,
         "rows": page_rows,
         "rowNumbers": page_row_nums,
-        "headerRow": first_row,
+        "headerRow": _clip_sheet_row(first_row),
         "rowOffset": clamped_start,
         "pageSize": CSV_PAGE_ROWS,
         "totalRows": total_rows,
@@ -2018,20 +2137,20 @@ def _stream_filter_rows(
     return out
 
 
-def _detect_text_encoding(sample: bytes) -> str:
+def _detect_text_encoding(sample: bytes, is_truncated: bool = False) -> str:
     for enc in ("utf-8-sig", "utf-8", "gb18030"):
         try:
-            sample.decode(enc)
+            codecs.getincrementaldecoder(enc)("strict").decode(sample, final=not is_truncated)
             return enc
         except UnicodeDecodeError:
             continue
     return "latin-1"
 
 
-def _decode_text_bytes(raw_bytes: bytes) -> str:
+def _decode_text_bytes(raw_bytes: bytes, is_truncated: bool = False) -> str:
     for enc in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
         try:
-            return raw_bytes.decode(enc)
+            return codecs.getincrementaldecoder(enc)("strict").decode(raw_bytes, final=not is_truncated)
         except UnicodeDecodeError:
             continue
     return raw_bytes.decode("utf-8", errors="replace")
@@ -2061,6 +2180,274 @@ def _read_delimited_bytes(
     )
 
 
+MAX_SHEET_CACHE_ITEMS = 4
+MAX_SHEET_CACHE_ROWS = 50_000
+_SHEET_ROW_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_SHEET_CACHE_LOCK = threading.RLock()
+_BUILTIN_DATE_NUMFMT_IDS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47}
+_DATE_TOKEN_STRIP_RE = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]')
+
+
+def _get_cached_sheet_rows(key: tuple[Any, ...]) -> dict[str, Any] | None:
+    with _SHEET_CACHE_LOCK:
+        entry = _SHEET_ROW_CACHE.get(key)
+        if entry is not None:
+            _SHEET_ROW_CACHE.move_to_end(key)
+            return entry
+    return None
+
+
+def _put_cached_sheet_rows(
+    key: tuple[Any, ...],
+    sheets: list[str],
+    active_sheet: str,
+    rows: list[list[str]],
+    scan_truncated: bool,
+) -> None:
+    if len(rows) > MAX_SHEET_CACHE_ROWS:
+        return
+    with _SHEET_CACHE_LOCK:
+        _SHEET_ROW_CACHE[key] = {
+            "sheets": list(sheets),
+            "activeSheet": active_sheet,
+            "rows": rows,
+            "scanTruncated": bool(scan_truncated),
+        }
+        _SHEET_ROW_CACHE.move_to_end(key)
+        while len(_SHEET_ROW_CACHE) > MAX_SHEET_CACHE_ITEMS:
+            _SHEET_ROW_CACHE.popitem(last=False)
+
+
+def _excel_col_index_from_ref(cell_ref: str) -> int | None:
+    if not cell_ref:
+        return None
+    col = 0
+    seen = False
+    for ch in cell_ref:
+        oc = ord(ch)
+        if 65 <= oc <= 90:
+            col = col * 26 + (oc - 64)
+            seen = True
+        elif 97 <= oc <= 122:
+            col = col * 26 + (oc - 96)
+            seen = True
+        else:
+            break
+    return (col - 1) if seen else None
+
+
+def _format_excel_serial_date(raw_num: str, date1904: bool) -> str:
+    try:
+        val = float(raw_num)
+    except (TypeError, ValueError):
+        return raw_num
+    if not (0.0 <= val < 2958466.0):
+        return raw_num
+    try:
+        if date1904:
+            dt = datetime(1904, 1, 1) + timedelta(days=val)
+        else:
+            # Excel 1900 leap-year bug compatibility (matches openpyxl)
+            if val < 1.0:
+                total_sec = int(round(val * 86400.0))
+                hh, rem = divmod(total_sec, 3600)
+                mm, ss = divmod(rem, 60)
+                return f"{hh:02d}:{mm:02d}:{ss:02d}"
+            dt = datetime(1899, 12, 30) + timedelta(days=val)
+        if abs(val - round(val)) < 1e-7:
+            return dt.strftime("%Y-%m-%d")
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return raw_num
+
+
+def _xml_text_skip_rph(node: ET.Element) -> str:
+    parts: list[str] = []
+
+    def _walk(el: ET.Element) -> None:
+        tag = el.tag
+        if tag.endswith("}rPh") or tag == "rPh":
+            return
+        if el.text:
+            parts.append(el.text)
+        for ch in el:
+            _walk(ch)
+            if ch.tail:
+                parts.append(ch.tail)
+
+    _walk(node)
+    return "".join(parts)
+
+
+def _xlsx_parse_date_xf_indices(zf: zipfile.ZipFile, name_set: set[str]) -> set[int]:
+    if "xl/styles.xml" not in name_set:
+        return set()
+    try:
+        root = ET.fromstring(zf.read("xl/styles.xml"))
+    except Exception:
+        return set()
+    custom_date_ids: set[int] = set()
+    for nf in root.iter():
+        if nf.tag.endswith("}numFmt") or nf.tag == "numFmt":
+            nid_s = nf.attrib.get("numFmtId", "")
+            code = nf.attrib.get("formatCode", "")
+            if nid_s.isdigit() and code:
+                stripped = _DATE_TOKEN_STRIP_RE.sub("", code).lower()
+                if any(tok in stripped for tok in ("y", "m", "d", "h", "s")):
+                    custom_date_ids.add(int(nid_s))
+    all_date_ids = _BUILTIN_DATE_NUMFMT_IDS | custom_date_ids
+    date_xfs: set[int] = set()
+    cell_xfs = None
+    for el in root:
+        if el.tag.endswith("}cellXfs") or el.tag == "cellXfs":
+            cell_xfs = el
+            break
+    if cell_xfs is not None:
+        for idx, xf in enumerate(cell_xfs):
+            if xf.tag.endswith("}xf") or xf.tag == "xf":
+                nid_s = xf.attrib.get("numFmtId", "")
+                if nid_s.isdigit() and int(nid_s) in all_date_ids:
+                    date_xfs.add(idx)
+    return date_xfs
+
+
+def _read_xlsx_fast_rows(
+    zf: zipfile.ZipFile,
+    requested_sheet: str,
+    row_limit: int,
+) -> tuple[list[str], str, list[list[str]], bool] | None:
+    """Fast pure-stdlib C-ElementTree XLSX sheet reader; returns None to fall back to openpyxl."""
+    try:
+        name_set = set(zf.namelist())
+        if "xl/workbook.xml" not in name_set or "xl/_rels/workbook.xml.rels" not in name_set:
+            return None
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+
+        date1904 = False
+        for el in wb_root.iter():
+            if el.tag.endswith("}workbookPr") or el.tag == "workbookPr":
+                if el.attrib.get("date1904", "").lower() in {"1", "true"}:
+                    date1904 = True
+                break
+
+        rid_to_target: dict[str, str] = {}
+        for rel in rels_root:
+            rid = rel.attrib.get("Id", "")
+            tgt = rel.attrib.get("Target", "").replace("\\", "/")
+            if rid and tgt:
+                if tgt.startswith("/"):
+                    norm = tgt.lstrip("/")
+                else:
+                    parts: list[str] = []
+                    for seg in f"xl/{tgt}".split("/"):
+                        if not seg or seg == ".":
+                            continue
+                        if seg == "..":
+                            if parts:
+                                parts.pop()
+                        else:
+                            parts.append(seg)
+                    norm = "/".join(parts)
+                rid_to_target[rid] = norm
+
+        sheet_entries: list[tuple[str, str]] = []
+        r_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        for sh in wb_root.iter():
+            if sh.tag.endswith("}sheet") or sh.tag == "sheet":
+                s_name = sh.attrib.get("name", "")
+                rid = sh.attrib.get(f"{r_ns}id") or sh.attrib.get("id") or ""
+                if s_name and rid in rid_to_target:
+                    sheet_entries.append((s_name, rid_to_target[rid]))
+        if not sheet_entries:
+            return None
+
+        sheets = [n for n, _ in sheet_entries]
+        active_name, target_xml = sheet_entries[0]
+        if requested_sheet:
+            for s_name, s_tgt in sheet_entries:
+                if s_name == requested_sheet:
+                    active_name, target_xml = s_name, s_tgt
+                    break
+        if target_xml not in name_set:
+            return None
+
+        date_xfs = _xlsx_parse_date_xf_indices(zf, name_set)
+        sst: list[str] = []
+        if "xl/sharedStrings.xml" in name_set:
+            with zf.open("xl/sharedStrings.xml") as sf:
+                for _, elem in ET.iterparse(sf, events=("end",)):
+                    if elem.tag.endswith("}si") or elem.tag == "si":
+                        sst.append(_xml_text_skip_rph(elem))
+                        elem.clear()
+
+        rows: list[list[str]] = []
+        scan_truncated = False
+        with zf.open(target_xml) as wf:
+            cur_row: list[str] = []
+            seq_col = 0
+            for _, elem in ET.iterparse(wf, events=("end",)):
+                tag = elem.tag
+                if tag.endswith("}c") or tag == "c":
+                    ref = elem.attrib.get("r", "")
+                    cidx = _excel_col_index_from_ref(ref)
+                    if cidx is None:
+                        cidx = seq_col
+                    seq_col = cidx + 1
+                    if cidx < MAX_SHEET_COLS:
+                        t_attr = elem.attrib.get("t", "")
+                        val = ""
+                        if t_attr == "inlineStr":
+                            is_el = None
+                            for ch in elem:
+                                if ch.tag.endswith("}is") or ch.tag == "is":
+                                    is_el = ch
+                                    break
+                            val = _xml_text_skip_rph(is_el) if is_el is not None else _xml_text_skip_rph(elem)
+                        else:
+                            v_el = None
+                            for ch in elem:
+                                if ch.tag.endswith("}v") or ch.tag == "v":
+                                    v_el = ch
+                                    break
+                            if v_el is not None and v_el.text is not None:
+                                raw_v = v_el.text
+                                if t_attr == "s":
+                                    try:
+                                        si_idx = int(raw_v)
+                                        val = sst[si_idx] if 0 <= si_idx < len(sst) else ""
+                                    except ValueError:
+                                        val = raw_v
+                                elif t_attr == "b":
+                                    val = "TRUE" if raw_v == "1" else "FALSE"
+                                elif t_attr in ("str", "e"):
+                                    val = raw_v
+                                else:
+                                    s_attr = elem.attrib.get("s", "")
+                                    if date_xfs and s_attr.isdigit() and int(s_attr) in date_xfs:
+                                        val = _format_excel_serial_date(raw_v, date1904)
+                                    else:
+                                        val = raw_v
+                        if cidx >= len(cur_row):
+                            cur_row.extend([""] * (cidx - len(cur_row)))
+                            cur_row.append(val)
+                        else:
+                            cur_row[cidx] = val
+                    elem.clear()
+                elif tag.endswith("}row") or tag == "row":
+                    if len(rows) >= row_limit:
+                        scan_truncated = True
+                        elem.clear()
+                        break
+                    rows.append(cur_row)
+                    cur_row = []
+                    seq_col = 0
+                    elem.clear()
+        return sheets, active_name, rows, scan_truncated
+    except Exception:
+        return None
+
+
 def _read_delimited(
     p: Path,
     delimiter: str,
@@ -2069,27 +2456,55 @@ def _read_delimited(
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
+    meta = _file_meta(p)
+    st = p.stat()
+    eff_limit = LARGE_SHEET_PREVIEW_ROWS if st.st_size > LARGE_FILE_THRESHOLD_BYTES else MAX_SPREADSHEET_SCAN_ROWS
+    sheet_name = p.name or _tr(lang, "数据", "Data")
+    cache_key = ("csv", str(p).lower(), st.st_mtime_ns, st.st_size, delimiter, eff_limit)
+    cached = _get_cached_sheet_rows(cache_key)
+    if cached is not None:
+        return _stream_filter_rows(
+            cached["rows"],
+            meta=meta,
+            sheets=cached["sheets"],
+            active_sheet=cached["activeSheet"],
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+            scan_limit=eff_limit,
+            preset_scan_truncated=bool(cached.get("scanTruncated")),
+        )
     with p.open("rb") as fb:
         sample = fb.read(65536)
-    enc = _detect_text_encoding(sample)
-    sheet_name = p.name or _tr(lang, "数据", "Data")
+    enc = _detect_text_encoding(sample, is_truncated=(len(sample) == 65536))
     try:
         with p.open("r", encoding=enc, errors="replace", newline="") as ft:
             reader = csv.reader(ft, delimiter=delimiter)
+            rows: list[list[str]] = []
+            scan_truncated = False
+            for idx, raw_row in enumerate(reader):
+                if idx >= eff_limit:
+                    scan_truncated = True
+                    break
+                rows.append(["" if v is None else str(v) for v in raw_row[:MAX_SHEET_COLS]])
+            _put_cached_sheet_rows(cache_key, [sheet_name], sheet_name, rows, scan_truncated)
             return _stream_filter_rows(
-                reader,
-                meta=_file_meta(p),
+                rows,
+                meta=meta,
                 sheets=[sheet_name],
                 active_sheet=sheet_name,
                 row_offset=row_offset,
                 query=query,
                 column_filters=column_filters,
                 lang=lang,
+                scan_limit=eff_limit,
+                preset_scan_truncated=scan_truncated,
             )
     except UnicodeError:
         return _read_delimited_bytes(
             p.read_bytes(),
-            _file_meta(p),
+            meta,
             delimiter=delimiter,
             row_offset=row_offset,
             query=query,
@@ -2144,16 +2559,36 @@ def _read_xlsx_bytes(
     query: str = "",
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
+    source_size: int | None = None,
 ) -> dict[str, Any]:
-    wb = _get_openpyxl().load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-    try:
-        sheets = list(wb.sheetnames)
-        if not sheets:
-            raise ValueError(_tr(lang, "Excel 工作簿不包含任何工作表。", "This Excel workbook contains no sheets."))
-        active = sheet if sheet in sheets else sheets[0]
-        ws = wb[active]
+    eff_size = int(source_size) if source_size is not None else int(meta.get("size") or len(raw))
+    eff_limit = LARGE_SHEET_PREVIEW_ROWS if eff_size > LARGE_FILE_THRESHOLD_BYTES else MAX_SPREADSHEET_SCAN_ROWS
+    cache_key = ("xlsx_b", _sha256_bytes(raw)[:16], len(raw), str(sheet or ""), eff_limit)
+    cached = _get_cached_sheet_rows(cache_key)
+    if cached is not None:
         return _stream_filter_rows(
-            ws.iter_rows(values_only=True),
+            cached["rows"],
+            meta=meta,
+            sheets=cached["sheets"],
+            active_sheet=cached["activeSheet"],
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=bool(cached.get("scanTruncated")),
+        )
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            fast = _read_xlsx_fast_rows(zf, sheet, eff_limit)
+    except Exception:
+        fast = None
+    if fast is not None:
+        sheets, active, rows, scan_truncated = fast
+        _put_cached_sheet_rows(cache_key, sheets, active, rows, scan_truncated)
+        return _stream_filter_rows(
+            rows,
             meta=meta,
             sheets=sheets,
             active_sheet=active,
@@ -2161,6 +2596,37 @@ def _read_xlsx_bytes(
             query=query,
             column_filters=column_filters,
             lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=scan_truncated,
+        )
+    wb = _get_openpyxl().load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    try:
+        sheets = list(wb.sheetnames)
+        if not sheets:
+            raise ValueError(_tr(lang, "Excel 工作簿不包含任何工作表。", "This Excel workbook contains no sheets."))
+        active = sheet if sheet in sheets else sheets[0]
+        ws = wb[active]
+        rows_fb: list[list[str]] = []
+        scan_truncated = False
+        for idx, raw_row in enumerate(ws.iter_rows(values_only=True)):
+            if idx >= eff_limit:
+                scan_truncated = True
+                break
+            rows_fb.append(["" if v is None else str(v) for v in raw_row[:MAX_SHEET_COLS]])
+        _put_cached_sheet_rows(cache_key, sheets, active, rows_fb, scan_truncated)
+        return _stream_filter_rows(
+            rows_fb,
+            meta=meta,
+            sheets=sheets,
+            active_sheet=active,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=scan_truncated,
         )
     finally:
         wb.close()
@@ -2173,7 +2639,49 @@ def _read_xlsx(
     query: str = "",
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
+    source_size: int | None = None,
 ) -> dict[str, Any]:
+    meta = _file_meta(p)
+    st = p.stat()
+    eff_size = int(source_size) if source_size is not None else st.st_size
+    eff_limit = LARGE_SHEET_PREVIEW_ROWS if eff_size > LARGE_FILE_THRESHOLD_BYTES else MAX_SPREADSHEET_SCAN_ROWS
+    cache_key = ("xlsx", str(p).lower(), st.st_mtime_ns, st.st_size, str(sheet or ""), eff_limit)
+    cached = _get_cached_sheet_rows(cache_key)
+    if cached is not None:
+        return _stream_filter_rows(
+            cached["rows"],
+            meta=meta,
+            sheets=cached["sheets"],
+            active_sheet=cached["activeSheet"],
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=bool(cached.get("scanTruncated")),
+        )
+    try:
+        with zipfile.ZipFile(str(p)) as zf:
+            fast = _read_xlsx_fast_rows(zf, sheet, eff_limit)
+    except Exception:
+        fast = None
+    if fast is not None:
+        sheets, active, rows, scan_truncated = fast
+        _put_cached_sheet_rows(cache_key, sheets, active, rows, scan_truncated)
+        return _stream_filter_rows(
+            rows,
+            meta=meta,
+            sheets=sheets,
+            active_sheet=active,
+            row_offset=row_offset,
+            query=query,
+            column_filters=column_filters,
+            lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=scan_truncated,
+        )
     wb = _get_openpyxl().load_workbook(str(p), read_only=True, data_only=True)
     try:
         sheets = list(wb.sheetnames)
@@ -2181,15 +2689,26 @@ def _read_xlsx(
             raise ValueError(_tr(lang, "Excel 工作簿不包含任何工作表。", "This Excel workbook contains no sheets."))
         active = sheet if sheet in sheets else sheets[0]
         ws = wb[active]
+        rows_fb: list[list[str]] = []
+        scan_truncated = False
+        for idx, raw_row in enumerate(ws.iter_rows(values_only=True)):
+            if idx >= eff_limit:
+                scan_truncated = True
+                break
+            rows_fb.append(["" if v is None else str(v) for v in raw_row[:MAX_SHEET_COLS]])
+        _put_cached_sheet_rows(cache_key, sheets, active, rows_fb, scan_truncated)
         return _stream_filter_rows(
-            ws.iter_rows(values_only=True),
-            meta=_file_meta(p),
+            rows_fb,
+            meta=meta,
             sheets=sheets,
             active_sheet=active,
             row_offset=row_offset,
             query=query,
             column_filters=column_filters,
             lang=lang,
+            scan_limit=eff_limit,
+            source_size=source_size,
+            preset_scan_truncated=scan_truncated,
         )
     finally:
         wb.close()
@@ -2205,7 +2724,7 @@ def _render_text_markup_bytes(
     orig_size = len(raw)
     is_large_head = orig_size > MAX_TEXT_FILE_BYTES
     head_raw = raw[:LARGE_TEXT_HEAD_BYTES] if is_large_head else raw
-    text = _decode_text_bytes(head_raw)
+    text = _decode_text_bytes(head_raw, is_truncated=is_large_head)
     truncated = is_large_head or len(text) > max_chars
     out: dict[str, Any] = {
         "kind": kind,
@@ -2230,7 +2749,7 @@ def _render_text_markup_file(
     if st_size > MAX_TEXT_FILE_BYTES:
         with p.open("rb") as fb:
             head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
-        text = _decode_text_bytes(head_raw)
+        text = _decode_text_bytes(head_raw, is_truncated=True)
         out: dict[str, Any] = {
             "kind": kind,
             **meta,
@@ -3186,6 +3705,7 @@ def _render_converted_office(
             query=query,
             column_filters=column_filters,
             lang=lang,
+            source_size=int(meta.get("size") or 0),
         )
     else:
         payload = _render_pdf_page(
@@ -3289,7 +3809,7 @@ def _render_office_layout_or_fast(
     page: int = 1,
     zoom: float = 1.5,
     prefer_mode: str = "",
-    prefetch_extra: int = 2,
+    prefetch_extra: int = 1,
     lang: str = "en",
 ) -> dict[str, Any]:
     pref = str(prefer_mode or "").strip().lower()
@@ -3437,7 +3957,7 @@ def _render_latex_bytes(
     orig_size = len(raw)
     is_large_head = orig_size > MAX_TEXT_FILE_BYTES
     head_raw = raw[:LARGE_TEXT_HEAD_BYTES] if is_large_head else raw
-    text = _decode_text_bytes(head_raw)
+    text = _decode_text_bytes(head_raw, is_truncated=is_large_head)
     outline, math_count = _extract_latex_outline(text)
     comp_info = _find_latex_compilers()
     cached_pdf = ""
@@ -3476,7 +3996,7 @@ def _render_latex_file(p: Path, lang: str = "en") -> dict[str, Any]:
     if st_size > MAX_TEXT_FILE_BYTES:
         with p.open("rb") as fb:
             head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
-        text = _decode_text_bytes(head_raw)
+        text = _decode_text_bytes(head_raw, is_truncated=True)
         outline, math_count = _extract_latex_outline(text)
         comp_info = _find_latex_compilers()
         out: dict[str, Any] = {
@@ -3675,7 +4195,7 @@ def _json_stats(obj: Any, max_nodes: int = 200_000) -> dict[str, Any]:
 def _render_json_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> dict[str, Any]:
     orig_size = len(raw)
     if orig_size > MAX_TEXT_FILE_BYTES:
-        text = _decode_text_bytes(raw[:LARGE_TEXT_HEAD_BYTES])
+        text = _decode_text_bytes(raw[:LARGE_TEXT_HEAD_BYTES], is_truncated=True)
         out: dict[str, Any] = {
             "kind": "json",
             **meta,
@@ -3731,7 +4251,7 @@ def _render_json_file(p: Path, lang: str = "en") -> dict[str, Any]:
     if st_size > MAX_TEXT_FILE_BYTES:
         with p.open("rb") as fb:
             head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
-        text = _decode_text_bytes(head_raw)
+        text = _decode_text_bytes(head_raw, is_truncated=True)
         out: dict[str, Any] = {
             "kind": "json",
             **meta,
@@ -3806,8 +4326,8 @@ def _stream_jsonl_lines(
                     "error": f"Line {line_no}, col {exc.colno}: {exc.msg}",
                 })
         else:
-            # Lightweight bad-line check isn't skipped for small lines to give accurate count
-            if len(line) <= 65536:
+            # Lightweight bad-line check capped for first 5,000 lines so large JSONL stays snappy
+            if total_lines <= 5000 and len(line) <= 65536:
                 try:
                     json.loads(line)
                 except json.JSONDecodeError:
@@ -3908,7 +4428,7 @@ def _read_jsonl(
 ) -> dict[str, Any]:
     with p.open("rb") as fb:
         sample = fb.read(65536)
-    enc = _detect_text_encoding(sample)
+    enc = _detect_text_encoding(sample, is_truncated=(len(sample) == 65536))
     with p.open("r", encoding=enc, errors="replace", newline="") as ft:
         return _stream_jsonl_lines(ft, meta=_file_meta(p), row_offset=row_offset, query=query, lang=lang)
 
@@ -4010,8 +4530,7 @@ def _render_image_bytes(raw: bytes, meta: dict[str, Any], ext: str, lang: str = 
                 raise ValueError(_tr(lang, "图片文件不包含可渲染页面。", "This image file contains no renderable pages."))
             pg = doc[0]
             rect = pg.rect
-            max_dim = max(rect.width, rect.height, 1.0)
-            scale = min(1.0, 2600.0 / max_dim)
+            scale = _compute_image_preview_scale(rect.width, rect.height)
             pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
             img_url, _ = _pixmap_to_data_url(pix)
             out: dict[str, Any] = {
@@ -4037,8 +4556,7 @@ def _render_image_bytes(raw: bytes, meta: dict[str, Any], ext: str, lang: str = 
                         if doc.page_count > 0:
                             pg = doc[0]
                             rect = pg.rect
-                            max_dim = max(rect.width, rect.height, 1.0)
-                            scale = min(1.0, 2600.0 / max_dim)
+                            scale = _compute_image_preview_scale(rect.width, rect.height)
                             pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
                             img_url, _ = _pixmap_to_data_url(pix)
                             out = {
@@ -4116,8 +4634,7 @@ def _render_image(p: Path, lang: str = "en") -> dict[str, Any]:
                 raise ValueError(_tr(lang, "图片文件不包含可渲染页面。", "This image file contains no renderable pages."))
             pg = doc[0]
             rect = pg.rect
-            max_dim = max(rect.width, rect.height, 1.0)
-            scale = min(1.0, 2600.0 / max_dim)
+            scale = _compute_image_preview_scale(rect.width, rect.height)
             pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
             img_url, _ = _pixmap_to_data_url(pix)
             out = {
@@ -4193,7 +4710,7 @@ def _load_blob_payload(
             zoom=zoom,
             include_toc=True,
             blob_key=blob_key,
-            prefetch_extra=2,
+            prefetch_extra=1,
             lang=lang,
         )
     if ext in OFFICE_LAYOUT_EXTS:
@@ -4205,7 +4722,7 @@ def _load_blob_payload(
             page=page,
             zoom=zoom,
             prefer_mode=prefer_mode,
-            prefetch_extra=2,
+            prefetch_extra=1,
             lang=lang,
         )
     if ext == ".xlsx":
@@ -4267,8 +4784,29 @@ def _load_blob_payload(
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
 
 
-def _load_doc_payload(
+MAX_DOC_CACHE_ITEMS = 8
+MAX_DOC_CACHE_EST_BYTES = 24 * 1024 * 1024
+_DOC_PAYLOAD_CACHE: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], int]] = OrderedDict()
+_DOC_CACHE_LOCK = threading.RLock()
+
+
+def _estimate_payload_bytes(payload: dict[str, Any]) -> int:
+    total = 0
+    for k in ("imageDataUrl", "html", "source", "pretty", "svgSource", "plainText", "pageText"):
+        v = payload.get(k)
+        if isinstance(v, str):
+            total += len(v)
+    pf = payload.get("prefetchPages")
+    if isinstance(pf, list):
+        for item in pf:
+            if isinstance(item, dict) and isinstance(item.get("imageDataUrl"), str):
+                total += len(item["imageDataUrl"])
+    return total
+
+
+def _load_doc_payload_uncached(
     p: Path,
+    ext: str,
     page: int = 1,
     zoom: float = 1.5,
     sheet: str = "",
@@ -4278,19 +4816,10 @@ def _load_doc_payload(
     lang: str = "en",
     prefer_mode: str = "",
 ) -> dict[str, Any]:
-    if not p.exists() or not p.is_file():
-        raise FileNotFoundError(_tr(lang, f"文件不存在：{p}", f"File not found: {p}"))
-    ext = p.suffix.lower()
-    if ext not in SUPPORTED_EXTS:
-        raise ValueError(_tr(
-            lang,
-            f"不支持的文件格式：{ext or '(无后缀)'}。目前支持 {', '.join(sorted(SUPPORTED_EXTS))}",
-            f"Unsupported file format: {ext or '(none)'}. Supported: {', '.join(sorted(SUPPORTED_EXTS))}",
-        ))
     if ext in IMAGE_EXTS:
         return _render_image(p, lang=lang)
     if ext == ".pdf":
-        return _render_pdf_page(p, page=page, zoom=zoom, include_toc=True, prefetch_extra=2, lang=lang)
+        return _render_pdf_page(p, page=page, zoom=zoom, include_toc=True, prefetch_extra=1, lang=lang)
     if ext in OFFICE_LAYOUT_EXTS:
         return _render_office_layout_or_fast(
             p,
@@ -4300,7 +4829,7 @@ def _load_doc_payload(
             page=page,
             zoom=zoom,
             prefer_mode=prefer_mode,
-            prefetch_extra=2,
+            prefetch_extra=1,
             lang=lang,
         )
     if ext == ".xlsx":
@@ -4357,6 +4886,81 @@ def _load_doc_payload(
             lang=lang,
         )
     raise ValueError(_tr(lang, f"暂不支持的格式：{ext}", f"Unsupported format: {ext}"))
+
+
+def _load_doc_payload(
+    p: Path,
+    page: int = 1,
+    zoom: float = 1.5,
+    sheet: str = "",
+    row_offset: int = 0,
+    query: str = "",
+    column_filters: dict[str, Any] | str | None = None,
+    lang: str = "en",
+    prefer_mode: str = "",
+) -> dict[str, Any]:
+    try:
+        st = p.stat()
+        is_file = stat_mod.S_ISREG(st.st_mode)
+    except OSError:
+        st = None
+        is_file = False
+    if st is None or not is_file:
+        raise FileNotFoundError(_tr(lang, f"文件不存在：{p}", f"File not found: {p}"))
+    ext = p.suffix.lower()
+    if ext not in SUPPORTED_EXTS:
+        raise ValueError(_tr(
+            lang,
+            f"不支持的文件格式：{ext or '(无后缀)'}。目前支持 {', '.join(sorted(SUPPORTED_EXTS))}",
+            f"Unsupported file format: {ext or '(none)'}. Supported: {', '.join(sorted(SUPPORTED_EXTS))}",
+        ))
+    cacheable = ext not in ({".xlsx", ".csv", ".tsv", ".jsonl"} | CONVERT_SHEET_EXTS)
+    cache_key: tuple[Any, ...] | None = None
+    if cacheable:
+        cache_key = (
+            str(p).lower(),
+            st.st_mtime_ns,
+            st.st_size,
+            lang,
+            int(page or 1),
+            round(float(zoom or 1.5), 2),
+            str(prefer_mode or "").strip().lower(),
+        )
+        with _DOC_CACHE_LOCK:
+            hit = _DOC_PAYLOAD_CACHE.get(cache_key)
+            if hit is not None:
+                _DOC_PAYLOAD_CACHE.move_to_end(cache_key)
+                return dict(hit[0])
+    payload = _load_doc_payload_uncached(
+        p,
+        ext,
+        page=page,
+        zoom=zoom,
+        sheet=sheet,
+        row_offset=row_offset,
+        query=query,
+        column_filters=column_filters,
+        lang=lang,
+        prefer_mode=prefer_mode,
+    )
+    if (
+        cache_key is not None
+        and not payload.get("layoutPending")
+        and payload.get("kind") != "office_fallback"
+    ):
+        est = _estimate_payload_bytes(payload)
+        if est <= 10 * 1024 * 1024:
+            with _DOC_CACHE_LOCK:
+                _DOC_PAYLOAD_CACHE[cache_key] = (payload, est)
+                _DOC_PAYLOAD_CACHE.move_to_end(cache_key)
+                while len(_DOC_PAYLOAD_CACHE) > MAX_DOC_CACHE_ITEMS:
+                    _DOC_PAYLOAD_CACHE.popitem(last=False)
+                tot = sum(v[1] for v in _DOC_PAYLOAD_CACHE.values())
+                while len(_DOC_PAYLOAD_CACHE) > 1 and tot > MAX_DOC_CACHE_EST_BYTES:
+                    _, evicted = _DOC_PAYLOAD_CACHE.popitem(last=False)
+                    tot -= evicted[1]
+            return dict(payload)
+    return payload
 
 
 def _ok_result(text: str, structured: dict[str, Any]) -> Any:
@@ -4506,6 +5110,7 @@ def open_document(
                         include_toc=True,
                         prefetch_extra=0,
                         lang=eff_lang,
+                        source_size=meta["size"],
                     )
                     rendered.update({
                         "name": meta["name"],
@@ -5401,7 +6006,21 @@ def _run_worker() -> None:
         sys.stdout.flush()
 
 
+def _start_background_prewarm() -> None:
+    def _warm() -> None:
+        time.sleep(0.15)
+        for fn in (_get_pymupdf, _detect_win_com_apps, _find_latex_compilers):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_warm, name="dv-prewarm", daemon=True)
+    t.start()
+
+
 if __name__ == "__main__":
+    _start_background_prewarm()
     if "--worker" in sys.argv[1:]:
         _run_worker()
     else:

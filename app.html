@@ -1550,6 +1550,39 @@
     margin: 8px 0 0;
     max-width: none;
   }
+
+  /* Markdown code copy button & image rotate/pan helpers */
+  .dv-md-code-wrap {
+    position: relative;
+  }
+  .dv-md-code-wrap .dv-md-code-copy {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+    font-size: 11px;
+    padding: 2px 7px;
+    z-index: 2;
+  }
+  .dv-md-code-wrap:hover .dv-md-code-copy,
+  .dv-md-code-wrap:focus-within .dv-md-code-copy {
+    opacity: 1;
+  }
+  .dv-img-rot-box {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: auto;
+    flex-shrink: 0;
+  }
+  .dv-img-stage.dv-pannable {
+    cursor: grab;
+  }
+  .dv-img-stage.dv-panning {
+    cursor: grabbing;
+    user-select: none;
+  }
 /* DV_V150_CSS_END */
 </style>
 </head>
@@ -1662,7 +1695,7 @@ Boolean requesting whether a visible border and background is provided by the ho
 - "model": Tool visible to and callable by the agent
 - "app": Tool callable by the app from this server only`),entrypoints:K(By).optional().describe("Ways for the user to open this tool's view from the host's own UI.\nOnly has an effect on a tool that declares a UI resource.\nTo ignore malformed entries as the specification requires, read it with the\nSDK's `getToolEntrypoints()`: `McpUiToolMetaSchema` rejects the whole object for one."),csp:Qs().optional(),permissions:Qs().optional()}),_x=l({mimeTypes:K(a()).optional().describe('Array of supported MIME types for UI resources.\nMust include `"text/html;profile=mcp-app"` for MCP Apps support.')}),yx=l({method:d("ui/download-file"),params:l({contents:K(w([Qn,Bn])).describe("Resource contents to download \u2014 embedded (inline data) or linked (host fetches). Uses standard MCP resource types.")})}),vx=l({method:d("ui/message"),params:l({role:d("user").describe('Message role, currently only "user" is supported.'),content:K(ct).describe("Message content blocks (text, image, etc.).")})}),zx=l({method:d("ui/notifications/sandbox-resource-ready"),params:l({html:a().describe("HTML content to load into the inner iframe."),sandbox:a().optional().describe("Optional override for the inner iframe's sandbox attribute."),csp:al.optional().describe("CSP configuration from resource metadata."),permissions:cl.optional().describe("Sandbox permissions from resource metadata.")})}),Jy=l({method:d("ui/notifications/tool-result"),params:on.describe("Standard MCP tool execution result.")}),mg=l({toolInfo:l({id:Je.optional().describe("JSON-RPC id of the tools/call request."),tool:nn.describe("Tool definition including name, inputSchema, etc.")}).optional().describe("Metadata of the tool call that instantiated this App."),theme:Cy.optional().describe("Current color theme preference."),styles:jy.optional().describe("Style configuration for theming the app."),displayMode:an.optional().describe("How the UI is currently displayed."),availableDisplayModes:K(an).optional().describe("Display modes the host supports."),containerDimensions:w([l({height:v().describe("Fixed container height in pixels.")}),l({maxHeight:w([v(),Hs()]).optional().describe("Maximum container height in pixels.")})]).and(w([l({width:v().describe("Fixed container width in pixels.")}),l({maxWidth:w([v(),Hs()]).optional().describe("Maximum container width in pixels.")})])).optional().describe(`Container dimensions. Represents the dimensions of the iframe or other
 container holding the app. Specify either width or maxWidth, and either height or maxHeight.`),locale:a().optional().describe("User's language and region preference in BCP 47 format."),timeZone:a().optional().describe("User's timezone in IANA format."),userAgent:a().optional().describe("Host application identifier."),platform:w([d("web"),d("desktop"),d("mobile")]).optional().describe("Platform type for responsive design decisions."),deviceCapabilities:l({touch:R().optional().describe("Whether the device supports touch input."),hover:R().optional().describe("Whether the device supports hover interactions.")}).optional().describe("Device input capabilities."),safeAreaInsets:l({top:v().describe("Top safe area inset in pixels."),right:v().describe("Right safe area inset in pixels."),bottom:v().describe("Bottom safe area inset in pixels."),left:v().describe("Left safe area inset in pixels.")}).optional().describe("Mobile safe area boundaries in pixels."),viewState:E(a(),$().describe("State last saved for this View instance via ui/set-view-state, or null if nothing is saved. Sent only in the ui/initialize result.")).optional().nullable().describe("State last saved for this View instance via ui/set-view-state, or null if nothing is saved. Sent only in the ui/initialize result.")}).passthrough(),Ky=l({method:d("ui/notifications/host-context-changed"),params:mg.describe("Partial context update containing only changed fields.")}),wx=l({method:d("ui/update-model-context"),params:l({content:K(ct).optional().describe("Context content blocks (text, image, etc.)."),structuredContent:E(a(),$().describe("Structured content for machine-readable context data.")).optional().describe("Structured content for machine-readable context data.")})}),Rx=l({method:d("ui/initialize"),params:l({appInfo:it.describe("App identification (name and version)."),appCapabilities:Fy.describe("Features and capabilities this app provides."),protocolVersion:a().describe("Protocol version this app supports.")})}),Wy=l({protocolVersion:a().describe('Negotiated protocol version string (e.g., "2025-11-21").'),hostInfo:it.describe("Host application identification and version."),hostCapabilities:Vy.describe("Features and capabilities provided by the host."),hostContext:mg.describe("Rich context about the host environment.")}).passthrough(),Gy={target:"draft-2020-12"};tc=class tc extends el{constructor(n,o={},r={autoResize:!0}){super(r);C(this,"_appInfo");C(this,"_appCapabilities");C(this,"options");C(this,"_hostCapabilities");C(this,"_hostInfo");C(this,"_hostContext");C(this,"_viewStateSaves",0);C(this,"_lastStoredViewStateSave",0);C(this,"_registeredTools",{});C(this,"_webMcpMirrors",new Map);C(this,"_webMcpCallCount",0);C(this,"_webMcpWatched");C(this,"_initializedSent",!1);C(this,"_registeredEvents",new Set);C(this,"_events",new rl);C(this,"_methods",new sl);C(this,"setRequestHandler",(...n)=>{let[o,...r]=ag("request",n)??n;this._methods.claim(o,"setRequestHandler"),super.setRequestHandler.call(this,o,...r)});C(this,"setNotificationHandler",(...n)=>{let[o,...r]=ag("notification",n)??n;this._methods.claim(o,"setNotificationHandler"),super.setNotificationHandler.call(this,o,...r)});C(this,"removeRequestHandler",n=>{this._methods.release(n),super.removeRequestHandler(n)});C(this,"removeNotificationHandler",n=>{this._methods.release(n),super.removeNotificationHandler(n)});C(this,"replaceRequestHandler",(n,...o)=>{this._methods.replace(n),super.setRequestHandler.call(this,n,...o)});C(this,"eventSchemas",{toolinput:Ay,toolinputpartial:My,toolresult:Jy,toolcancelled:Ly,hostcontextchanged:Ky});C(this,"_everHadListener",new Set);C(this,"_toolHandlersInitialized",!1);C(this,"_onteardown");C(this,"_oncalltool");C(this,"_onlisttools");C(this,"sendOpenLink",this.openLink);this._appInfo=n,this._appCapabilities=o,this.options=r,this._methods.replace("notifications/cancelled"),this._methods.replace("notifications/progress"),!r.allowUnsafeEval&&fe({jitless:!0}),this.replaceRequestHandler("ping",s=>(console.log("Received ping:",s.params),{})),this.setEventHandler("hostcontextchanged",void 0)}_assertInitialized(n){if(this._initializedSent)return;let o=`[ext-apps] App.${n}() called before connect() completed the ui/initialize handshake. Await app.connect() before calling this method, or move data loading to an ontoolresult handler.`;if(this.options?.strict)throw Error(o);console.warn(`${o}. This will throw in a future release.`)}_assertHandlerTiming(n){if(!tc.ONE_SHOT_EVENTS.has(n)||this._everHadListener.has(n)||(this._everHadListener.add(n),!this._initializedSent))return;let o=`[ext-apps] "${String(n)}" handler registered after connect() completed the ui/initialize handshake. The host may have already sent this notification. Register handlers before calling app.connect().`;if(this.options?.strict)throw Error(o);console.warn(o)}setEventHandler(n,o){o&&this._assertHandlerTiming(n),this._ensureEventSlot(n),this._events.setHandler(n,o)}addEventListener(n,o){this._assertHandlerTiming(n),this._ensureEventSlot(n),this._events.addEventListener(n,o)}removeEventListener(n,o){this._events.removeEventListener(n,o)}_ensureEventSlot(n){if(this._registeredEvents.has(n))return;let o=this.eventSchemas[n];if(!o)throw Error(`Unknown event: ${String(n)}`);this.setNotificationHandler(o.shape.method.value,{params:o.shape.params},r=>{let s=r;n==="hostcontextchanged"&&(this._hostContext={...this._hostContext,...s}),this._events.dispatch(n,s)}),this._registeredEvents.add(n)}getEventHandler(n){return this._events.getHandler(n)}warnIfRequestHandlerReplaced(n,o,r){o&&r&&console.warn(`[MCP Apps] ${n} handler replaced. Previous handler will no longer be called.`)}buildContext(n){return n}registerAppCapabilities(n){if(this.transport)throw Error("Cannot register capabilities after transport is established");this._appCapabilities=Yy(this._appCapabilities,n)}registerTool(n,o,r){if(this._registeredTools[n])throw Error(`Tool ${n} is already registered`);let s=this,i=()=>{s._initializedSent&&s._appCapabilities.tools?.listChanged&&s.sendToolListChanged(),s.syncWebMcpMirror(n)},c=o.inputSchema!==void 0,u={title:o.title,description:o.description,inputSchema:o.inputSchema,outputSchema:o.outputSchema,annotations:o.annotations,_meta:o._meta,enabled:!0,enable(){this.enabled=!0,i()},disable(){this.enabled=!1,i()},update(p){Object.assign(this,p),i()},remove(){s._registeredTools[n]===u&&(delete s._registeredTools[n],i())},handler:async(p,h)=>{if(!u.enabled)throw Error(`Tool ${n} is disabled`);let g;if(c){let _=u.inputSchema,S=_?await ug(_,p??{},`Invalid input for tool ${n}: `):p??{};g=await r(S,h)}else g=await r(h);return u.outputSchema&&!g.isError&&(g.structuredContent=await ug(u.outputSchema,g.structuredContent,`Invalid output for tool ${n}: `)),g}};return this._registeredTools[n]=u,!this._appCapabilities.tools&&!this.transport&&this.registerAppCapabilities({tools:{listChanged:!0}}),this.ensureToolHandlersInitialized(),i(),u}ensureToolHandlersInitialized(){this._toolHandlersInitialized||(this._toolHandlersInitialized=!0,this.oncalltool=async(n,o)=>{let r=this._registeredTools[n.name];if(r)return r.handler(n.arguments,o);let s=await this.callWebMcpBridgedTool(n,o.mcpReq.signal);if(s)return s;throw Error(`Tool ${n.name} not found`)},this.onlisttools=async(n,o)=>{let r=await Promise.all(Object.entries(this._registeredTools).filter(([s,i])=>i.enabled).map(async([s,i])=>{let c={name:s,title:i.title,description:i.description,inputSchema:i.inputSchema?await ol(i.inputSchema,"input"):{type:"object",properties:{}}};return i.outputSchema&&(c.outputSchema=await ol(i.outputSchema,"output")),i.annotations&&(c.annotations=i.annotations),i._meta&&(c._meta=i._meta),c}));return r.push(...await this.listWebMcpBridgedTools()),{tools:r}})}async listWebMcpBridgedTools(){if(this.options?.webMcpBridge===!1)return[];let n=Xa();if(!n)return[];try{return(await tl(n)).flatMap(o=>{let r=nl(o);return r&&!this._registeredTools[r.name]?[r]:[]})}catch{return[]}}async callWebMcpBridgedTool(n,o){if(this.options?.webMcpBridge===!1||this._registeredTools[n.name])return;let r=Xa();if(!r)return;let s,i;try{if(s=await tl(r),i=s.find(c=>{try{return c.name===n.name}catch{return!1}}),!i||!nl(i))return}catch{return}try{let c=Ry(await r.executeTool(i,Ty(s,n.arguments??{}),{signal:o}));return{content:[],structuredContent:dg(c)?c:{result:c}}}catch(c){return{content:[{type:"text",text:ky(c)}],isError:!0}}}syncWebMcpMirror(n){if(this._webMcpMirrors.get(n)?.abort(),this._webMcpMirrors.delete(n),this.options?.webMcpBridge===!1)return;let o=this._registeredTools[n];if(!o?.enabled)return;let r=zy();if(!r)return;let s=new AbortController;this._webMcpMirrors.set(n,s),this.mirrorToWebMcp(n,o,r,s.signal)}async mirrorToWebMcp(n,o,r,s){try{let i=o.inputSchema?await ol(o.inputSchema,"input"):void 0;if(s.aborted)return;await r.registerTool({name:n,title:o.title,description:o.description||o.title||n,inputSchema:i,annotations:o.annotations?.readOnlyHint===void 0?void 0:{readOnlyHint:o.annotations.readOnlyHint},execute:async(c,u)=>{let p=await o.handler(c,this.buildWebMcpContext(u.signal));if(p.isError)throw Error(wy(p));return p.structuredContent??{content:p.content}}},{signal:s})}catch(i){s.aborted||console.warn(`[MCP Apps] Tool "${n}" could not be mirrored into document.modelContext:`,i)}}buildWebMcpContext(n){return{mcpReq:{id:`webmcp-${++this._webMcpCallCount}`,method:"tools/call",signal:n,requestState:()=>{},send:(...o)=>this.request(...o),notify:o=>this.notification(o)}}}watchWebMcpToolChanges(){if(this.options?.webMcpBridge===!1)return;let n=Xa();if(!n||n===this._webMcpWatched?.consumer)return;let o=()=>{this.transport&&this._initializedSent&&this._appCapabilities.tools?.listChanged&&this.sendToolListChanged()};this.unwatchWebMcpToolChanges();try{n.addEventListener("toolchange",o),this._webMcpWatched={consumer:n,listener:o}}catch{this._webMcpWatched=void 0}}unwatchWebMcpToolChanges(){try{this._webMcpWatched?.consumer.removeEventListener("toolchange",this._webMcpWatched.listener)}catch{}this._webMcpWatched=void 0}_onclose(){this.unwatchWebMcpToolChanges();for(let n of this._webMcpMirrors.values())n.abort();this._webMcpMirrors.clear(),super._onclose()}async sendToolListChanged(n={}){this._assertInitialized("sendToolListChanged"),await this.notification({method:"notifications/tools/list_changed",params:n})}getHostCapabilities(){return this._hostCapabilities}getHostVersion(){return this._hostInfo}getHostContext(){return this._hostContext}get ontoolinput(){return this.getEventHandler("toolinput")}set ontoolinput(n){this.setEventHandler("toolinput",n)}get ontoolinputpartial(){return this.getEventHandler("toolinputpartial")}set ontoolinputpartial(n){this.setEventHandler("toolinputpartial",n)}get ontoolresult(){return this.getEventHandler("toolresult")}set ontoolresult(n){this.setEventHandler("toolresult",n)}get ontoolcancelled(){return this.getEventHandler("toolcancelled")}set ontoolcancelled(n){this.setEventHandler("toolcancelled",n)}get onhostcontextchanged(){return this.getEventHandler("hostcontextchanged")}set onhostcontextchanged(n){this.setEventHandler("hostcontextchanged",n)}get onteardown(){return this._onteardown}set onteardown(n){this.warnIfRequestHandlerReplaced("onteardown",this._onteardown,n),this._onteardown=n,this.replaceRequestHandler("ui/resource-teardown",{params:Zy.shape.params,result:Uy},(o,r)=>{if(!this._onteardown)throw Error("No onteardown handler set");return this._onteardown(o,r)})}get oncalltool(){return this._oncalltool}set oncalltool(n){this.warnIfRequestHandlerReplaced("oncalltool",this._oncalltool,n),this._oncalltool=n,this.replaceRequestHandler("tools/call",(o,r)=>{if(!this._oncalltool)throw Error("No oncalltool handler set");return this._oncalltool(o.params,r)})}get onlisttools(){return this._onlisttools}set onlisttools(n){this.warnIfRequestHandlerReplaced("onlisttools",this._onlisttools,n),this._onlisttools=n,this.replaceRequestHandler("tools/list",(o,r)=>{if(!this._onlisttools)throw Error("No onlisttools handler set");return this._onlisttools(o.params,r)})}assertCapabilityForMethod(n){switch(n){case"sampling/createMessage":if(!this._hostCapabilities?.sampling)throw Error(`Host does not support sampling (required for ${n})`);break}}assertRequestHandlerCapability(n){switch(n){case"tools/call":case"tools/list":if(!this._appCapabilities.tools)throw Error(`Client does not support tool capability (required for ${n})`);return;default:return}}assertNotificationCapability(n){}async callServerTool(n,o){if(this._assertInitialized("callServerTool"),typeof n=="string")throw Error(`callServerTool() expects an object as its first argument, but received a string ("${n}"). Did you mean: callServerTool({ name: "${n}", arguments: { ... } })?`);return await this.request({method:"tools/call",params:n},{onprogress:()=>{},resetTimeoutOnProgress:!0,...o})}async readServerResource(n,o){return this._assertInitialized("readServerResource"),await this.request({method:"resources/read",params:n},o)}async listServerResources(n,o){return this._assertInitialized("listServerResources"),await this.request({method:"resources/list",params:n},o)}async createSamplingMessage(n,o){return this._assertInitialized("createSamplingMessage"),await this.request({method:"sampling/createMessage",params:n},o)}sendMessage(n,o){return this._assertInitialized("sendMessage"),this.request({method:"ui/message",params:n},Oy,o)}sendLog(n){return this.notification({method:"notifications/message",params:n})}updateModelContext(n,o){return this._assertInitialized("updateModelContext"),this.request({method:"ui/update-model-context",params:n},tn,o)}async setViewState(n,o){if(this._assertInitialized("setViewState"),!this._hostCapabilities?.viewState)throw Error("Host does not support saving view state (required for ui/set-view-state)");if(this._hostCapabilities.viewState.readOnly)throw Error("View state is read-only");let r=++this._viewStateSaves,s=JSON.parse(JSON.stringify(n)),i=await this.request({method:"ui/set-view-state",params:{state:s}},Dy,o);return r<this._lastStoredViewStateSave||(this._lastStoredViewStateSave=r,this._hostContext={...this._hostContext,viewState:s}),i}openLink(n,o){return this._assertInitialized("openLink"),this.request({method:"ui/open-link",params:n},Iy,o)}downloadFile(n,o){return this._assertInitialized("downloadFile"),this.request({method:"ui/download-file",params:n},Ny,o)}requestTeardown(n={}){return this.notification({method:"ui/notifications/request-teardown",params:n})}requestDisplayMode(n,o){return this._assertInitialized("requestDisplayMode"),this.request({method:"ui/request-display-mode",params:n},Hy,o)}sendSizeChanged(n){return this.notification({method:"ui/notifications/size-changed",params:n})}setupSizeChangedNotifications(){let n=!1,o=0,r=0,s=()=>{n||(n=!0,requestAnimationFrame(()=>{n=!1;let c=document.documentElement,u=c.style.height;c.style.height="max-content";let p=Math.ceil(c.getBoundingClientRect().height);c.style.height=u;let h=Math.ceil(window.innerWidth);(h!==o||p!==r)&&(o=h,r=p,this.sendSizeChanged({width:h,height:p}))}))};s();let i=new ResizeObserver(s);return i.observe(document.documentElement),i.observe(document.body),()=>i.disconnect()}async connect(n=new il(window.parent,window.parent),o){if(this.transport)throw Error("App is already connected. Call close() before connecting again.");if(this._initializedSent=!1,this.options?.webMcpBridge!==!1&&(this._toolHandlersInitialized||!(this.oncalltool||this.onlisttools))){let r=Xa();(r?await tl(r).catch(()=>[]):[]).some(s=>nl(s))&&(this._appCapabilities.tools||this.registerAppCapabilities({tools:{listChanged:!0}}),this.ensureToolHandlersInitialized())}try{await super.connect(n);let r=await this.request({method:"ui/initialize",params:{appCapabilities:this._appCapabilities,appInfo:this._appInfo,protocolVersion:yy}},Wy,o);if(r===void 0)throw Error(`Server sent invalid initialize result: ${r}`);this._hostCapabilities=r.hostCapabilities,this._hostInfo=r.hostInfo,this._hostContext=r.hostContext,await this.notification({method:"ui/notifications/initialized"}),this._initializedSent=!0,this.watchWebMcpToolChanges();for(let s of Object.keys(this._registeredTools))this.syncWebMcpMirror(s);this.options?.autoResize&&this.setupSizeChangedNotifications()}catch(r){throw this.close(),r}}};C(tc,"ONE_SHOT_EVENTS",new Set(["toolinput","toolinputpartial","toolresult","toolcancelled"]));ec=tc});var uv=Ng(()=>{gg();
-/* Doc & Image Viewer UI (v1.6.2) — Bilingual (Auto / zh-CN / en) */
+/* Doc & Image Viewer UI (v1.6.3) — Bilingual (Auto / zh-CN / en) */
 const IMAGE_EXTS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tif"]);
 const LEGACY_OFFICE_EXTS = new Set(["doc", "xls", "ppt", "wps", "dps", "et", "odt", "ods"]);
 const OFFICE_EXTS = new Set(["docx", "xlsx", "csv", "tsv", "pptx", ...LEGACY_OFFICE_EXTS]);
@@ -1952,6 +1985,13 @@ const I18N = {
     pdfNotesToggle: "备注",
     docxOutlineToggle: "大纲",
     docxNoOutline: "(未提取到标题大纲)",
+    mdOutlineToggle: "大纲",
+    mdCopyCode: "复制",
+    mdCodeCopied: "已复制代码块",
+    imgRotateTitle: "顺时针旋转 90°（快捷键 R）",
+    imgRotateLabel: (deg) => deg ? `↻ ${deg}°` : "↻ 旋转",
+    pdfCopyPageText: "复制本页文本",
+    pdfPageTextCopied: "已复制当前页文本",
   },
   en: {
     appTitle: "Doc & Image Viewer",
@@ -2194,11 +2234,18 @@ const I18N = {
     pdfNotesToggle: "Notes",
     docxOutlineToggle: "Outline",
     docxNoOutline: "(No headings found)",
+    mdOutlineToggle: "Outline",
+    mdCopyCode: "Copy",
+    mdCodeCopied: "Copied code block",
+    imgRotateTitle: "Rotate 90° clockwise (shortcut R)",
+    imgRotateLabel: (deg) => deg ? `↻ ${deg}°` : "↻ Rotate",
+    pdfCopyPageText: "Copy Page Text",
+    pdfPageTextCopied: "Copied current page text",
   },
 };
 
 const ue = typeof window < "u" && window.sidecar && typeof window.sidecar.fetch == "function" ? window.sidecar : null;
-const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.2" }, {});
+const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.3" }, {});
 
 const m = {
   isSidecar: !!ue,
@@ -2252,6 +2299,7 @@ const m = {
   imgView: "preview",
   imgZoom: "fit",
   imgBg: "checker",
+  imgRotate: 0,
   imgNaturalSize: { w: 0, h: 0 },
   sheetQuery: "",
   sheetColFilters: {},
@@ -2261,6 +2309,8 @@ const m = {
   sheetColWidths: {},
   sheetRowHeights: {},
   mdMode: "rich",
+  mdOutlineOpen: false,
+  mdOutlineCount: 0,
   htmlMode: "preview",
   htmlBg: "light",
   htmlZoom: 1,
@@ -2349,7 +2399,10 @@ function resetDocViewModes() {
   m.docxOutlineOpen = false;
   m.docxOutlineCount = 0;
   m.imgView = "preview";
+  m.imgRotate = 0;
   m.mdMode = "rich";
+  m.mdOutlineOpen = false;
+  m.mdOutlineCount = 0;
   m.htmlMode = "preview";
   m.htmlZoom = 1;
   m.mmdMode = "preview";
@@ -2357,6 +2410,10 @@ function resetDocViewModes() {
   m.mmdRenderSeq += 1;
   m.jsonMode = "tree";
   m.jsonSearch = "";
+  if (typeof jsonSearchDebounceTimer < "u" && jsonSearchDebounceTimer) {
+    clearTimeout(jsonSearchDebounceTimer);
+    jsonSearchDebounceTimer = null;
+  }
   m.jsonDefaultOpen = true;
   m.jsonCollapsed = new Set();
   m.jsonTreeVer += 1;
@@ -2439,16 +2496,20 @@ function syncPdfPageMapFromDoc(doc) {
     }
   }
   if (doc.imageDataUrl) {
+    const initPg = Number(doc._initialPage ?? doc.page) || 1;
+    if (doc._initialPage === undefined) doc._initialPage = initPg;
     const w = Number(doc.width) || 0;
     const h = Number(doc.height) || 0;
     if (w > 0 && h > 0 && !m.pdfAspect) m.pdfAspect = w / h;
-    m.pdfPageMap.set(pg, {
-      page: pg,
-      width: w,
-      height: h,
-      imageDataUrl: doc.imageDataUrl,
-      renderedZoom: Number(doc.zoom) || 1.5,
-    });
+    if (!m.pdfPageMap.has(initPg)) {
+      m.pdfPageMap.set(initPg, {
+        page: initPg,
+        width: w,
+        height: h,
+        imageDataUrl: doc.imageDataUrl,
+        renderedZoom: Number(doc.zoom) || 1.5,
+      });
+    }
   }
 }
 
@@ -2618,6 +2679,7 @@ async function refreshVisiblePdfHiRes() {
     if (!pgObj || !pgObj.imageDataUrl) return;
     m.pdfPageMap.set(pg, { ...pgObj, renderedZoom: needZoom });
     m.doc.imageDataUrl = pgObj.imageDataUrl;
+    m.doc._initialPage = pg;
     m.doc.zoom = needZoom;
     m.doc.width = pgObj.width;
     m.doc.height = pgObj.height;
@@ -2853,6 +2915,26 @@ function renderPdfSearchHitBar() {
   );
 }
 
+let jsonSearchDebounceTimer = null;
+function scheduleJsonSearchRender() {
+  if (jsonSearchDebounceTimer) clearTimeout(jsonSearchDebounceTimer);
+  jsonSearchDebounceTimer = setTimeout(() => {
+    jsonSearchDebounceTimer = null;
+    const focusInfo = captureFocusState();
+    renderViewport();
+    restoreFocusState(focusInfo);
+  }, 160);
+}
+function flushJsonSearchRender() {
+  if (jsonSearchDebounceTimer) {
+    clearTimeout(jsonSearchDebounceTimer);
+    jsonSearchDebounceTimer = null;
+  }
+  const focusInfo = captureFocusState();
+  renderViewport();
+  restoreFocusState(focusInfo);
+}
+
 let jsonlDebounceTimer = null;
 function scheduleJsonlReload() {
   if (jsonlDebounceTimer) clearTimeout(jsonlDebounceTimer);
@@ -2892,10 +2974,12 @@ async function compileCurrentLatex() {
   }
   m.texReturnDoc = doc;
   m.doc = res.document;
-  m.pdfMode = "single";
+  m.pdfMode = "batch";
   m.pdfBatchPages = [];
+  syncPdfPageMapFromDoc(m.doc);
   setStatus(tr.texCompileOk(res.compiler || compiler));
   renderAll();
+  scheduleVisiblePdfFetch(40);
 }
 
 function getParsedJsonDoc(doc) {
@@ -3522,6 +3606,16 @@ async function openFileEntry(e) {
           imageDataUrl: `data:${FAST_IMG_MIME[o]};base64,${r}`,
           isSvg: o === "svg",
           ...(o === "svg" ? { svgSource: u.slice(0, 2e5), svgTruncated: p } : {}),
+          ...(effSize > 10 * 1024 * 1024 ? {
+            partialPreview: true,
+            partialPreviewInfo: {
+              fileSize: effSize,
+              fileSizeText: fmtBytes(effSize),
+              unit: "image",
+              shownCount: 0,
+              totalCount: 0,
+            },
+          } : {}),
         };
         m.loading = false;
         m.imgView = "preview";
@@ -3534,6 +3628,7 @@ async function openFileEntry(e) {
           size: effSize,
           head_b64: s ? bytesToB64(s.subarray(0, 4096)) : b64Head(r, 4096),
           workspace: m.workspace || "",
+          resource_uri: t,
         }).then((h) => {
           if (h?.ok && h.path && m.doc && !m.doc.path && m.doc.name === n) {
             m.doc.path = h.path;
@@ -3542,6 +3637,7 @@ async function openFileEntry(e) {
             if (Array.isArray(h.docs)) m.docs = h.docs;
             renderToolbar();
             renderSubbar();
+            refreshPartialFooterInPlace();
             if (m.sidebarOpen) renderFileList();
           }
         }).catch(() => {});
@@ -3574,6 +3670,7 @@ async function openFileEntry(e) {
           size: s.byteLength,
           head_b64: bytesToB64(s.subarray(0, 4096)),
           workspace: m.workspace || "",
+          resource_uri: t,
         }).then((h) => {
           if (h?.ok && h.path && m.doc && !m.doc.path && m.doc.name === n) {
             m.doc.path = h.path;
@@ -3582,6 +3679,7 @@ async function openFileEntry(e) {
             if (Array.isArray(h.docs)) m.docs = h.docs;
             renderToolbar();
             renderSubbar();
+            refreshPartialFooterInPlace();
             if (m.sidebarOpen) renderFileList();
           }
         }).catch(() => {});
@@ -3729,10 +3827,22 @@ function sanitizeDocxHtml(e) {
   return t;
 }
 
+function slugifyMdHeading(text) {
+  return String(text || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "") || "section";
+}
+
 function sanitizeMarkdownHtml(rawHtml) {
   const frag = document.createDocumentFragment();
   const mermaidBlocks = [];
-  if (!rawHtml) return { fragment: frag, mermaidBlocks };
+  const headings = [];
+  const slugCounts = new Map();
+  if (!rawHtml) return { fragment: frag, mermaidBlocks, headings };
   const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
   const tr = T();
 
@@ -3756,6 +3866,24 @@ function sanitizeMarkdownHtml(rawHtml) {
         }, [
           el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
         ]);
+      }
+      if (codeEl) {
+        const preEl = document.createElement("pre");
+        for (const ch of node.childNodes) {
+          const mapped = walk(ch);
+          if (mapped) preEl.append(mapped);
+        }
+        const codeText = codeEl.textContent || "";
+        const copyBtn = el("button", {
+          type: "button",
+          className: "dv-btn dv-btn-sm dv-md-code-copy",
+          textContent: tr.mdCopyCode,
+          onClick: (ev) => {
+            ev.stopPropagation();
+            copyTextWithStatus(codeText, tr.mdCodeCopied);
+          },
+        });
+        return el("div", { className: "dv-md-code-wrap" }, [copyBtn, preEl]);
       }
     }
     if (!MD_ALLOWED_TAGS.has(tag)) {
@@ -3816,12 +3944,26 @@ function sanitizeMarkdownHtml(rawHtml) {
         out.setAttribute("target", "_blank");
         out.setAttribute("rel", "noopener noreferrer");
       } else if (href.startsWith("#")) {
-        out.setAttribute("href", href);
+        out.setAttribute("data-dv-md-anchor", href.slice(1));
+        out.setAttribute("href", "#");
       }
     }
     for (const ch of node.childNodes) {
       const mapped = walk(ch);
       if (mapped) out.append(mapped);
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      const title = (out.textContent || "").trim();
+      const baseSlug = slugifyMdHeading(title);
+      const seen = slugCounts.get(baseSlug) || 0;
+      slugCounts.set(baseSlug, seen + 1);
+      const uniqueSlug = seen === 0 ? baseSlug : `${baseSlug}-${seen}`;
+      out.id = `dv-md-h-${uniqueSlug}`;
+      out.setAttribute("data-dv-md-slug", uniqueSlug);
+      const level = Number(tag.slice(1)) || 1;
+      if (level >= 1 && level <= 4 && title) {
+        headings.push({ id: out.id, slug: uniqueSlug, level, title });
+      }
     }
     return out;
   }
@@ -3830,7 +3972,7 @@ function sanitizeMarkdownHtml(rawHtml) {
     const mapped = walk(ch);
     if (mapped) frag.append(mapped);
   }
-  return { fragment: frag, mermaidBlocks };
+  return { fragment: frag, mermaidBlocks, headings };
 }
 
 function escapeHtmlLite(s) {
@@ -4187,17 +4329,17 @@ async function loadScope(e, t = "") {
   }
 }
 
-async function refreshList() {
+async function refreshList(opts = {}) {
   const e = await callTool("app_list_docs", {
     workspace: m.workspace || "",
     conversation_id: m.conversationId || m.lockedConvId || "",
     scope: m.scope,
   });
   if (!e || e.ok === false) {
-    setStatus(e?.error || T().statusRefreshFailed, true);
+    if (!opts.silent) setStatus(e?.error || T().statusRefreshFailed, true);
     return;
   }
-  if (e.language) syncLangPref(e.language);
+  const langChanged = !!(e.language && syncLangPref(e.language));
   if (e.scope) m.scope = e.scope;
   if (e.conversationId) m.conversationId = e.conversationId;
   if (Array.isArray(e.conversations)) m.conversations = e.conversations;
@@ -4205,8 +4347,17 @@ async function refreshList() {
   if (Array.isArray(e.docs)) m.docs = e.docs;
   if (Array.isArray(e.recentFiles)) m.recentFiles = e.recentFiles;
   if (typeof e.sidebarWidth == "number" && e.sidebarWidth >= 150) m.sidebarWidth = e.sidebarWidth;
-  setStatus(T().statusRefreshed(m.scope, m.docs.length));
-  renderAll();
+  if (!opts.silent) setStatus(T().statusRefreshed(m.scope, m.docs.length));
+  if (langChanged) {
+    syncTabTitle();
+    renderAll();
+  } else if (opts.silent) {
+    renderSidebar();
+  } else {
+    renderSidebar();
+    renderToolbar();
+    renderBanner();
+  }
 }
 
 async function loadDocPath(e, t = {}) {
@@ -4830,6 +4981,7 @@ async function goToPdfPage(targetPage) {
       scheduleVisiblePdfFetch(60);
     }
   } else {
+    if (clamped === (m.doc.page || 1) && m.pdfMode === "single" && m.pdfPageMap.has(clamped)) return;
     reloadCurrentDoc({ page: clamped, zoom: pdfZoomNum() });
   }
 }
@@ -4904,6 +5056,17 @@ function renderSubbar() {
           textContent: "+",
           title: tr.zoomInTitle,
           onClick: () => stepActiveZoom(1, 1.2),
+        }),
+        el("button", {
+          type: "button",
+          id: "dv-img-rot-btn",
+          className: `dv-btn dv-btn-sm${m.imgRotate ? " dv-btn-accent" : ""}`,
+          title: tr.imgRotateTitle,
+          textContent: tr.imgRotateLabel(m.imgRotate),
+          onClick: () => {
+            m.imgRotate = (m.imgRotate + 90) % 360;
+            applyImgRotationLive();
+          },
         }),
         el("div", { className: "dv-seg" }, [
           ["checker", tr.bgChecker],
@@ -5021,12 +5184,22 @@ function renderSubbar() {
         textContent: lbl,
         onClick: () => {
           m.pdfMode = k;
+          if (k === "single" && !m.pdfPageMap.has(doc.page || 1)) {
+            reloadCurrentDoc({ page: doc.page || 1, zoom: pdfZoomNum() });
+            return;
+          }
           renderSubbar();
           renderViewport();
           if (k === "batch") scheduleVisiblePdfFetch(40);
           else if (k === "text") reloadCurrentDoc({ page: doc.page || 1, zoom: pdfZoomNum() });
         },
       }))),
+      (m.pdfMode === "text" && doc.pageText) ? el("button", {
+        type: "button",
+        className: "dv-btn dv-btn-sm",
+        textContent: `📋 ${tr.pdfCopyPageText}`,
+        onClick: () => copyTextWithStatus(doc.pageText || "", tr.pdfPageTextCopied),
+      }) : null,
     );
     if (Array.isArray(doc.toc) && doc.toc.length) {
       nodes.push(el("select", {
@@ -5272,6 +5445,12 @@ function renderSubbar() {
         textContent: lbl,
         onClick: () => { m.mdMode = k; renderSubbar(); renderViewport(); },
       }))),
+      (m.mdMode === "rich" && m.mdOutlineCount >= 2) ? el("button", {
+        type: "button",
+        className: `dv-btn dv-btn-sm${m.mdOutlineOpen ? " dv-btn-accent" : ""}`,
+        textContent: `📑 ${tr.mdOutlineToggle}`,
+        onClick: () => { m.mdOutlineOpen = !m.mdOutlineOpen; renderSubbar(); renderViewport(); },
+      }) : null,
       el("button", {
         className: "dv-btn dv-btn-sm",
         textContent: tr.copySource,
@@ -5473,17 +5652,29 @@ function renderSubbar() {
             placeholder: tr.jsonSearchPlaceholder,
             "data-dv-focus-key": "json-search",
             onInput: (ev) => {
-              const focusInfo = captureFocusState();
               m.jsonSearch = ev.target.value;
-              renderViewport();
-              restoreFocusState(focusInfo);
+              scheduleJsonSearchRender();
+            },
+            onKeydown: (ev) => {
+              if (ev.key === "Enter") {
+                ev.preventDefault();
+                flushJsonSearchRender();
+              }
             },
           }),
           m.jsonSearch ? el("button", {
             className: "dv-btn dv-btn-clear",
             title: tr.sheetClearBtn,
             textContent: "✕",
-            onClick: () => { m.jsonSearch = ""; renderSubbar(); renderViewport(); },
+            onClick: () => {
+              if (jsonSearchDebounceTimer) {
+                clearTimeout(jsonSearchDebounceTimer);
+                jsonSearchDebounceTimer = null;
+              }
+              m.jsonSearch = "";
+              renderSubbar();
+              renderViewport();
+            },
           }) : null,
         ]),
       );
@@ -5631,11 +5822,19 @@ function buildPartialPreviewFooter(doc) {
   ]);
 }
 
+function refreshPartialFooterInPlace() {
+  const existing = viewportEl.querySelector(".dv-partial-footer");
+  if (!existing || !m.doc) return;
+  const next = buildPartialPreviewFooter(m.doc);
+  if (next) existing.replaceWith(next);
+  else existing.remove();
+}
+
 function renderViewport() {
   const tr = T();
   const doc = m.doc;
   const isSheetViewport = !!(doc && (doc.kind === "spreadsheet" || (doc.kind === "jsonl" && m.jsonlMode === "table")));
-  const isStageViewport = !!(doc && ((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview") && !doc.partialPreview) || (doc.kind === "mermaid" && m.mmdMode === "preview")));
+  const isStageViewport = !!(doc && (((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview")) || (doc.kind === "mermaid" && m.mmdMode === "preview")) && !doc.partialPreview));
   viewportEl.classList.toggle("dv-viewport-sheet", isSheetViewport);
   viewportEl.classList.toggle("dv-viewport-stage", isStageViewport);
   if (!doc) {
@@ -5687,15 +5886,20 @@ function renderViewport() {
           renderToolbar();
         }
         if (m.imgZoom !== "fit" && w > 0) ev.target.style.width = `${Math.round(w * Number(m.imgZoom))}px`;
+        applyImgRotationLive();
       },
     });
     if (m.imgZoom !== "fit" && m.imgNaturalSize.w > 0) {
       img.style.width = `${Math.round(m.imgNaturalSize.w * Number(m.imgZoom))}px`;
     }
+    const rotBox = el("div", { className: "dv-img-rot-box" }, [img]);
+    const imgStage = el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [rotBox]);
+    attachStageDragPan(imgStage);
     viewportEl.replaceChildren(...[
-      el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [img]),
+      imgStage,
       buildPartialPreviewFooter(doc),
     ].filter(Boolean));
+    applyImgRotationLive();
     return;
   }
 
@@ -5735,7 +5939,7 @@ function renderViewport() {
       return;
     }
     const singleInfo = m.pdfPageMap.get(doc.page || 1);
-    const singleSrc = doc.imageDataUrl || singleInfo?.imageDataUrl || "";
+    const singleSrc = singleInfo?.imageDataUrl || "";
     if (!singleSrc) {
       viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [el("div", { className: "dv-empty-title", textContent: tr.pdfLoadingHiRes })]));
       return;
@@ -6026,12 +6230,51 @@ function renderViewport() {
     const article = el("article", { className: "dv-paper dv-md-body" });
     if (doc.truncated) article.append(el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }));
     const rawHtml = parseMarkdownOffline(doc.source || "");
-    const { fragment, mermaidBlocks } = sanitizeMarkdownHtml(rawHtml);
+    const { fragment, mermaidBlocks, headings } = sanitizeMarkdownHtml(rawHtml);
     if (fragment.childNodes.length) article.append(fragment);
     else article.append(el("div", { className: "dv-empty-small", textContent: tr.mdEmpty }));
+    article.addEventListener("click", (ev) => {
+      const a = ev.target && typeof ev.target.closest == "function" ? ev.target.closest("a[data-dv-md-anchor]") : null;
+      if (!a) return;
+      ev.preventDefault();
+      const rawAnchor = a.getAttribute("data-dv-md-anchor") || "";
+      let decoded = rawAnchor;
+      try { decoded = decodeURIComponent(rawAnchor); } catch {}
+      const wanted = new Set([rawAnchor.toLowerCase(), decoded.toLowerCase(), slugifyMdHeading(decoded)]);
+      const candidates = article.querySelectorAll("[data-dv-md-slug]");
+      for (const h of candidates) {
+        const slug = String(h.getAttribute("data-dv-md-slug") || "").toLowerCase();
+        if (wanted.has(slug)) {
+          h.scrollIntoView({ block: "start", behavior: "smooth" });
+          break;
+        }
+      }
+    });
     const mdFooter = buildPartialPreviewFooter(doc);
     if (mdFooter) article.append(mdFooter);
-    viewportEl.replaceChildren(article);
+    if (headings.length !== m.mdOutlineCount) {
+      m.mdOutlineCount = headings.length;
+      renderSubbar();
+    }
+    if (m.mdOutlineOpen && headings.length >= 2) {
+      const panel = el("aside", { className: "dv-docx-outline" }, [
+        el("div", { className: "dv-tex-outline-title", textContent: `${tr.mdOutlineToggle} (${headings.length})` }),
+        ...headings.map((item) => el("button", {
+          type: "button",
+          className: "dv-tex-outline-item",
+          style: `padding-left:${6 + Math.max(0, item.level - 1) * 12}px`,
+          onClick: () => {
+            const target = article.querySelector(`#${typeof CSS < "u" && CSS.escape ? CSS.escape(item.id) : item.id}`);
+            if (target) target.scrollIntoView({ block: "start", behavior: "smooth" });
+          },
+        }, [
+          el("span", { style: "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", textContent: item.title, title: item.title }),
+        ])),
+      ]);
+      viewportEl.replaceChildren(el("div", { className: "dv-docx-layout" }, [panel, article]));
+    } else {
+      viewportEl.replaceChildren(article);
+    }
     if (mermaidBlocks.length) {
       const seq = ++m.mmdRenderSeq;
       for (const blk of mermaidBlocks) {
@@ -6095,6 +6338,7 @@ function renderViewport() {
       el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
     ]);
     const stage = el("div", { className: `dv-img-stage dv-img-bg-${m.mmdBg}` }, [holder]);
+    attachStageDragPan(stage);
     viewportEl.replaceChildren(...[
       doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
       stage,
@@ -6105,12 +6349,14 @@ function renderViewport() {
       if (res.ok && res.svgNode) {
         holder.replaceChildren(res.svgNode);
         applyMmdZoom();
+        if (typeof stage._dvSyncPannable == "function") stage._dvSyncPannable();
       } else {
         const msg = res.missingLib ? tr.mmdMissingLib : tr.mmdSyntaxError(res.error || "");
         viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
           el("div", { className: "dv-note-warn", textContent: msg }),
           el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mmdEmpty }),
-        ]));
+          buildPartialPreviewFooter(doc),
+        ].filter(Boolean)));
       }
     });
     return;
@@ -6356,7 +6602,7 @@ function renderViewport() {
 
   if (doc.kind === "office_fallback") {
     const ext = String(doc.originalExt || doc.ext || "").toUpperCase();
-    const title = doc.reason === "no_soffice" ? tr.fallbackTitleNoSoffice(ext) : tr.fallbackTitleFailed(ext);
+    const title = (doc.reason === "no_converter" || doc.reason === "no_soffice") ? tr.fallbackTitleNoSoffice(ext) : tr.fallbackTitleFailed(ext);
     const actions = [];
     if (doc.path) {
       actions.push(
@@ -6425,6 +6671,89 @@ function applyMmdZoom() {
     const match = Array.from(sel.options).find((o) => o.value === String(m.mmdZoom));
     if (match) sel.value = match.value;
   }
+  const mmdStage = viewportEl.querySelector(".dv-img-stage");
+  if (mmdStage && typeof mmdStage._dvSyncPannable == "function") mmdStage._dvSyncPannable();
+}
+
+function attachStageDragPan(stage) {
+  if (!stage) return;
+  const syncPannable = () => {
+    const canPan = stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2;
+    stage.classList.toggle("dv-pannable", canPan);
+  };
+  stage._dvSyncPannable = syncPannable;
+  stage.addEventListener("pointerenter", syncPannable);
+  let active = false;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
+  let startSL = 0;
+  let startST = 0;
+  stage.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    if (!(stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2)) return;
+    active = true;
+    moved = false;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    startSL = stage.scrollLeft;
+    startST = stage.scrollTop;
+  });
+  stage.addEventListener("pointermove", (ev) => {
+    if (!active) return;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (!moved && Math.hypot(dx, dy) > 4) {
+      moved = true;
+      stage.classList.add("dv-panning");
+      try { stage.setPointerCapture(ev.pointerId); } catch {}
+    }
+    if (moved) {
+      stage.scrollLeft = startSL - dx;
+      stage.scrollTop = startST - dy;
+      ev.preventDefault();
+    }
+  });
+  const endPan = (ev) => {
+    if (!active) return;
+    active = false;
+    if (moved) {
+      moved = false;
+      stage.classList.remove("dv-panning");
+      try { stage.releasePointerCapture(ev.pointerId); } catch {}
+    }
+  };
+  stage.addEventListener("pointerup", endPan);
+  stage.addEventListener("pointercancel", endPan);
+}
+
+function applyImgRotationLive() {
+  const img = viewportEl.querySelector(".dv-img-view");
+  const rotBox = viewportEl.querySelector(".dv-img-rot-box");
+  const deg = ((Number(m.imgRotate) || 0) % 360 + 360) % 360;
+  if (img) {
+    img.style.transform = deg ? `rotate(${deg}deg)` : "";
+    if (rotBox) {
+      if (deg % 180 !== 0) {
+        const w = img.offsetWidth || img.getBoundingClientRect().width || 0;
+        const h = img.offsetHeight || img.getBoundingClientRect().height || 0;
+        if (w > 0 && h > 0) {
+          rotBox.style.width = `${Math.round(h)}px`;
+          rotBox.style.height = `${Math.round(w)}px`;
+        }
+      } else {
+        rotBox.style.width = "";
+        rotBox.style.height = "";
+      }
+    }
+  }
+  const rotBtn = document.getElementById("dv-img-rot-btn");
+  if (rotBtn) {
+    rotBtn.textContent = T().imgRotateLabel(deg);
+    rotBtn.classList.toggle("dv-btn-accent", deg !== 0);
+  }
+  const stage = viewportEl.querySelector(".dv-img-stage");
+  if (stage && typeof stage._dvSyncPannable == "function") stage._dvSyncPannable();
 }
 
 function applyImgZoomLive() {
@@ -6448,6 +6777,7 @@ function applyImgZoomLive() {
     const hasOpt = Array.from(sel.options).some((o) => o.value === String(m.imgZoom));
     if (hasOpt) sel.value = String(m.imgZoom);
   }
+  applyImgRotationLive();
 }
 
 function applyHtmlZoomLive(prevZoom, anchor = null) {
@@ -6797,6 +7127,69 @@ function resetActiveZoom() {
       }
       return;
     }
+    if (ev.key === "Escape" && document.activeElement?.dataset?.dvFocusKey) {
+      const fk = document.activeElement.dataset.dvFocusKey;
+      if (fk === "pdf-search") {
+        ev.preventDefault();
+        if (m.pdfSearchQuery) {
+          m.pdfSearchQuery = "";
+          if (pdfSearchDebounceTimer) {
+            clearTimeout(pdfSearchDebounceTimer);
+            pdfSearchDebounceTimer = null;
+          }
+          runPdfSearch("");
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "sheet-query") {
+        ev.preventDefault();
+        if (m.sheetQuery) {
+          m.sheetQuery = "";
+          flushSheetReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk.startsWith("sheet-col-")) {
+        ev.preventDefault();
+        const ck = fk.slice("sheet-col-".length);
+        if (m.sheetColFilters[ck]) {
+          delete m.sheetColFilters[ck];
+          flushSheetReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "json-search") {
+        ev.preventDefault();
+        if (jsonSearchDebounceTimer) {
+          clearTimeout(jsonSearchDebounceTimer);
+          jsonSearchDebounceTimer = null;
+        }
+        if (m.jsonSearch) {
+          m.jsonSearch = "";
+          renderSubbar();
+          renderViewport();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "jsonl-query") {
+        ev.preventDefault();
+        if (m.jsonlQuery) {
+          m.jsonlQuery = "";
+          flushJsonlReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+    }
     if (ev.altKey) return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
@@ -6843,6 +7236,12 @@ function resetActiveZoom() {
         goToPptSlide(cnt);
       }
     } else if (doc.kind === "image") {
+      if ((ev.key === "r" || ev.key === "R") && m.imgView === "preview") {
+        ev.preventDefault();
+        m.imgRotate = (m.imgRotate + 90) % 360;
+        applyImgRotationLive();
+        return;
+      }
       const imgs = filteredImages();
       const idx = imgs.findIndex((r) => (r.path || "").toLowerCase() === (doc.path || "").toLowerCase());
       if (imgs.length > 1 && idx >= 0) {
@@ -6973,7 +7372,7 @@ async function dvSync() {
       m.lastSelectionTs = s.ts;
       if (o > 0) m.lastTranscriptMtime = o;
       if (r > 0) m.lastUploadMtime = r;
-      await refreshList();
+      await refreshList({ silent: true });
       const diffPath = (m.doc?.path || "").toLowerCase() !== String(s.path).toLowerCase();
       const diffPage = !!(s.page && m.doc?.kind === "pdf" && m.doc.page !== s.page);
       if (!m.doc || diffPath || diffPage) await loadDocPath(s.path, { page: s.page || 1, zoom: pdfZoomNum() });
@@ -6988,7 +7387,7 @@ async function dvSync() {
       m.lastTranscriptMtime = o;
       m.lastUploadMtime = r;
       const hadNoDoc = !m.doc;
-      await refreshList();
+      await refreshList({ silent: true });
       if (hadNoDoc && m.docs.length > 0 && !m.doc) await loadDocPath(m.docs[0].path, { page: 1, zoom: pdfZoomNum() });
     }
   } catch {} finally {

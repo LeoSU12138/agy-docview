@@ -1,4 +1,4 @@
-/* Doc & Image Viewer UI (v1.6.2) — Bilingual (Auto / zh-CN / en) */
+/* Doc & Image Viewer UI (v1.6.3) — Bilingual (Auto / zh-CN / en) */
 const IMAGE_EXTS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tif"]);
 const LEGACY_OFFICE_EXTS = new Set(["doc", "xls", "ppt", "wps", "dps", "et", "odt", "ods"]);
 const OFFICE_EXTS = new Set(["docx", "xlsx", "csv", "tsv", "pptx", ...LEGACY_OFFICE_EXTS]);
@@ -288,6 +288,13 @@ const I18N = {
     pdfNotesToggle: "备注",
     docxOutlineToggle: "大纲",
     docxNoOutline: "(未提取到标题大纲)",
+    mdOutlineToggle: "大纲",
+    mdCopyCode: "复制",
+    mdCodeCopied: "已复制代码块",
+    imgRotateTitle: "顺时针旋转 90°（快捷键 R）",
+    imgRotateLabel: (deg) => deg ? `↻ ${deg}°` : "↻ 旋转",
+    pdfCopyPageText: "复制本页文本",
+    pdfPageTextCopied: "已复制当前页文本",
   },
   en: {
     appTitle: "Doc & Image Viewer",
@@ -530,11 +537,18 @@ const I18N = {
     pdfNotesToggle: "Notes",
     docxOutlineToggle: "Outline",
     docxNoOutline: "(No headings found)",
+    mdOutlineToggle: "Outline",
+    mdCopyCode: "Copy",
+    mdCodeCopied: "Copied code block",
+    imgRotateTitle: "Rotate 90° clockwise (shortcut R)",
+    imgRotateLabel: (deg) => deg ? `↻ ${deg}°` : "↻ Rotate",
+    pdfCopyPageText: "Copy Page Text",
+    pdfPageTextCopied: "Copied current page text",
   },
 };
 
 const ue = typeof window < "u" && window.sidecar && typeof window.sidecar.fetch == "function" ? window.sidecar : null;
-const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.2" }, {});
+const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.3" }, {});
 
 const m = {
   isSidecar: !!ue,
@@ -588,6 +602,7 @@ const m = {
   imgView: "preview",
   imgZoom: "fit",
   imgBg: "checker",
+  imgRotate: 0,
   imgNaturalSize: { w: 0, h: 0 },
   sheetQuery: "",
   sheetColFilters: {},
@@ -597,6 +612,8 @@ const m = {
   sheetColWidths: {},
   sheetRowHeights: {},
   mdMode: "rich",
+  mdOutlineOpen: false,
+  mdOutlineCount: 0,
   htmlMode: "preview",
   htmlBg: "light",
   htmlZoom: 1,
@@ -685,7 +702,10 @@ function resetDocViewModes() {
   m.docxOutlineOpen = false;
   m.docxOutlineCount = 0;
   m.imgView = "preview";
+  m.imgRotate = 0;
   m.mdMode = "rich";
+  m.mdOutlineOpen = false;
+  m.mdOutlineCount = 0;
   m.htmlMode = "preview";
   m.htmlZoom = 1;
   m.mmdMode = "preview";
@@ -693,6 +713,10 @@ function resetDocViewModes() {
   m.mmdRenderSeq += 1;
   m.jsonMode = "tree";
   m.jsonSearch = "";
+  if (typeof jsonSearchDebounceTimer < "u" && jsonSearchDebounceTimer) {
+    clearTimeout(jsonSearchDebounceTimer);
+    jsonSearchDebounceTimer = null;
+  }
   m.jsonDefaultOpen = true;
   m.jsonCollapsed = new Set();
   m.jsonTreeVer += 1;
@@ -775,16 +799,20 @@ function syncPdfPageMapFromDoc(doc) {
     }
   }
   if (doc.imageDataUrl) {
+    const initPg = Number(doc._initialPage ?? doc.page) || 1;
+    if (doc._initialPage === undefined) doc._initialPage = initPg;
     const w = Number(doc.width) || 0;
     const h = Number(doc.height) || 0;
     if (w > 0 && h > 0 && !m.pdfAspect) m.pdfAspect = w / h;
-    m.pdfPageMap.set(pg, {
-      page: pg,
-      width: w,
-      height: h,
-      imageDataUrl: doc.imageDataUrl,
-      renderedZoom: Number(doc.zoom) || 1.5,
-    });
+    if (!m.pdfPageMap.has(initPg)) {
+      m.pdfPageMap.set(initPg, {
+        page: initPg,
+        width: w,
+        height: h,
+        imageDataUrl: doc.imageDataUrl,
+        renderedZoom: Number(doc.zoom) || 1.5,
+      });
+    }
   }
 }
 
@@ -954,6 +982,7 @@ async function refreshVisiblePdfHiRes() {
     if (!pgObj || !pgObj.imageDataUrl) return;
     m.pdfPageMap.set(pg, { ...pgObj, renderedZoom: needZoom });
     m.doc.imageDataUrl = pgObj.imageDataUrl;
+    m.doc._initialPage = pg;
     m.doc.zoom = needZoom;
     m.doc.width = pgObj.width;
     m.doc.height = pgObj.height;
@@ -1189,6 +1218,26 @@ function renderPdfSearchHitBar() {
   );
 }
 
+let jsonSearchDebounceTimer = null;
+function scheduleJsonSearchRender() {
+  if (jsonSearchDebounceTimer) clearTimeout(jsonSearchDebounceTimer);
+  jsonSearchDebounceTimer = setTimeout(() => {
+    jsonSearchDebounceTimer = null;
+    const focusInfo = captureFocusState();
+    renderViewport();
+    restoreFocusState(focusInfo);
+  }, 160);
+}
+function flushJsonSearchRender() {
+  if (jsonSearchDebounceTimer) {
+    clearTimeout(jsonSearchDebounceTimer);
+    jsonSearchDebounceTimer = null;
+  }
+  const focusInfo = captureFocusState();
+  renderViewport();
+  restoreFocusState(focusInfo);
+}
+
 let jsonlDebounceTimer = null;
 function scheduleJsonlReload() {
   if (jsonlDebounceTimer) clearTimeout(jsonlDebounceTimer);
@@ -1228,10 +1277,12 @@ async function compileCurrentLatex() {
   }
   m.texReturnDoc = doc;
   m.doc = res.document;
-  m.pdfMode = "single";
+  m.pdfMode = "batch";
   m.pdfBatchPages = [];
+  syncPdfPageMapFromDoc(m.doc);
   setStatus(tr.texCompileOk(res.compiler || compiler));
   renderAll();
+  scheduleVisiblePdfFetch(40);
 }
 
 function getParsedJsonDoc(doc) {
@@ -1858,6 +1909,16 @@ async function openFileEntry(e) {
           imageDataUrl: `data:${FAST_IMG_MIME[o]};base64,${r}`,
           isSvg: o === "svg",
           ...(o === "svg" ? { svgSource: u.slice(0, 2e5), svgTruncated: p } : {}),
+          ...(effSize > 10 * 1024 * 1024 ? {
+            partialPreview: true,
+            partialPreviewInfo: {
+              fileSize: effSize,
+              fileSizeText: fmtBytes(effSize),
+              unit: "image",
+              shownCount: 0,
+              totalCount: 0,
+            },
+          } : {}),
         };
         m.loading = false;
         m.imgView = "preview";
@@ -1870,6 +1931,7 @@ async function openFileEntry(e) {
           size: effSize,
           head_b64: s ? bytesToB64(s.subarray(0, 4096)) : b64Head(r, 4096),
           workspace: m.workspace || "",
+          resource_uri: t,
         }).then((h) => {
           if (h?.ok && h.path && m.doc && !m.doc.path && m.doc.name === n) {
             m.doc.path = h.path;
@@ -1878,6 +1940,7 @@ async function openFileEntry(e) {
             if (Array.isArray(h.docs)) m.docs = h.docs;
             renderToolbar();
             renderSubbar();
+            refreshPartialFooterInPlace();
             if (m.sidebarOpen) renderFileList();
           }
         }).catch(() => {});
@@ -1910,6 +1973,7 @@ async function openFileEntry(e) {
           size: s.byteLength,
           head_b64: bytesToB64(s.subarray(0, 4096)),
           workspace: m.workspace || "",
+          resource_uri: t,
         }).then((h) => {
           if (h?.ok && h.path && m.doc && !m.doc.path && m.doc.name === n) {
             m.doc.path = h.path;
@@ -1918,6 +1982,7 @@ async function openFileEntry(e) {
             if (Array.isArray(h.docs)) m.docs = h.docs;
             renderToolbar();
             renderSubbar();
+            refreshPartialFooterInPlace();
             if (m.sidebarOpen) renderFileList();
           }
         }).catch(() => {});
@@ -2065,10 +2130,22 @@ function sanitizeDocxHtml(e) {
   return t;
 }
 
+function slugifyMdHeading(text) {
+  return String(text || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "") || "section";
+}
+
 function sanitizeMarkdownHtml(rawHtml) {
   const frag = document.createDocumentFragment();
   const mermaidBlocks = [];
-  if (!rawHtml) return { fragment: frag, mermaidBlocks };
+  const headings = [];
+  const slugCounts = new Map();
+  if (!rawHtml) return { fragment: frag, mermaidBlocks, headings };
   const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
   const tr = T();
 
@@ -2092,6 +2169,24 @@ function sanitizeMarkdownHtml(rawHtml) {
         }, [
           el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
         ]);
+      }
+      if (codeEl) {
+        const preEl = document.createElement("pre");
+        for (const ch of node.childNodes) {
+          const mapped = walk(ch);
+          if (mapped) preEl.append(mapped);
+        }
+        const codeText = codeEl.textContent || "";
+        const copyBtn = el("button", {
+          type: "button",
+          className: "dv-btn dv-btn-sm dv-md-code-copy",
+          textContent: tr.mdCopyCode,
+          onClick: (ev) => {
+            ev.stopPropagation();
+            copyTextWithStatus(codeText, tr.mdCodeCopied);
+          },
+        });
+        return el("div", { className: "dv-md-code-wrap" }, [copyBtn, preEl]);
       }
     }
     if (!MD_ALLOWED_TAGS.has(tag)) {
@@ -2152,12 +2247,26 @@ function sanitizeMarkdownHtml(rawHtml) {
         out.setAttribute("target", "_blank");
         out.setAttribute("rel", "noopener noreferrer");
       } else if (href.startsWith("#")) {
-        out.setAttribute("href", href);
+        out.setAttribute("data-dv-md-anchor", href.slice(1));
+        out.setAttribute("href", "#");
       }
     }
     for (const ch of node.childNodes) {
       const mapped = walk(ch);
       if (mapped) out.append(mapped);
+    }
+    if (/^h[1-6]$/.test(tag)) {
+      const title = (out.textContent || "").trim();
+      const baseSlug = slugifyMdHeading(title);
+      const seen = slugCounts.get(baseSlug) || 0;
+      slugCounts.set(baseSlug, seen + 1);
+      const uniqueSlug = seen === 0 ? baseSlug : `${baseSlug}-${seen}`;
+      out.id = `dv-md-h-${uniqueSlug}`;
+      out.setAttribute("data-dv-md-slug", uniqueSlug);
+      const level = Number(tag.slice(1)) || 1;
+      if (level >= 1 && level <= 4 && title) {
+        headings.push({ id: out.id, slug: uniqueSlug, level, title });
+      }
     }
     return out;
   }
@@ -2166,7 +2275,7 @@ function sanitizeMarkdownHtml(rawHtml) {
     const mapped = walk(ch);
     if (mapped) frag.append(mapped);
   }
-  return { fragment: frag, mermaidBlocks };
+  return { fragment: frag, mermaidBlocks, headings };
 }
 
 function escapeHtmlLite(s) {
@@ -2523,17 +2632,17 @@ async function loadScope(e, t = "") {
   }
 }
 
-async function refreshList() {
+async function refreshList(opts = {}) {
   const e = await callTool("app_list_docs", {
     workspace: m.workspace || "",
     conversation_id: m.conversationId || m.lockedConvId || "",
     scope: m.scope,
   });
   if (!e || e.ok === false) {
-    setStatus(e?.error || T().statusRefreshFailed, true);
+    if (!opts.silent) setStatus(e?.error || T().statusRefreshFailed, true);
     return;
   }
-  if (e.language) syncLangPref(e.language);
+  const langChanged = !!(e.language && syncLangPref(e.language));
   if (e.scope) m.scope = e.scope;
   if (e.conversationId) m.conversationId = e.conversationId;
   if (Array.isArray(e.conversations)) m.conversations = e.conversations;
@@ -2541,8 +2650,17 @@ async function refreshList() {
   if (Array.isArray(e.docs)) m.docs = e.docs;
   if (Array.isArray(e.recentFiles)) m.recentFiles = e.recentFiles;
   if (typeof e.sidebarWidth == "number" && e.sidebarWidth >= 150) m.sidebarWidth = e.sidebarWidth;
-  setStatus(T().statusRefreshed(m.scope, m.docs.length));
-  renderAll();
+  if (!opts.silent) setStatus(T().statusRefreshed(m.scope, m.docs.length));
+  if (langChanged) {
+    syncTabTitle();
+    renderAll();
+  } else if (opts.silent) {
+    renderSidebar();
+  } else {
+    renderSidebar();
+    renderToolbar();
+    renderBanner();
+  }
 }
 
 async function loadDocPath(e, t = {}) {
@@ -3166,6 +3284,7 @@ async function goToPdfPage(targetPage) {
       scheduleVisiblePdfFetch(60);
     }
   } else {
+    if (clamped === (m.doc.page || 1) && m.pdfMode === "single" && m.pdfPageMap.has(clamped)) return;
     reloadCurrentDoc({ page: clamped, zoom: pdfZoomNum() });
   }
 }
@@ -3240,6 +3359,17 @@ function renderSubbar() {
           textContent: "+",
           title: tr.zoomInTitle,
           onClick: () => stepActiveZoom(1, 1.2),
+        }),
+        el("button", {
+          type: "button",
+          id: "dv-img-rot-btn",
+          className: `dv-btn dv-btn-sm${m.imgRotate ? " dv-btn-accent" : ""}`,
+          title: tr.imgRotateTitle,
+          textContent: tr.imgRotateLabel(m.imgRotate),
+          onClick: () => {
+            m.imgRotate = (m.imgRotate + 90) % 360;
+            applyImgRotationLive();
+          },
         }),
         el("div", { className: "dv-seg" }, [
           ["checker", tr.bgChecker],
@@ -3357,12 +3487,22 @@ function renderSubbar() {
         textContent: lbl,
         onClick: () => {
           m.pdfMode = k;
+          if (k === "single" && !m.pdfPageMap.has(doc.page || 1)) {
+            reloadCurrentDoc({ page: doc.page || 1, zoom: pdfZoomNum() });
+            return;
+          }
           renderSubbar();
           renderViewport();
           if (k === "batch") scheduleVisiblePdfFetch(40);
           else if (k === "text") reloadCurrentDoc({ page: doc.page || 1, zoom: pdfZoomNum() });
         },
       }))),
+      (m.pdfMode === "text" && doc.pageText) ? el("button", {
+        type: "button",
+        className: "dv-btn dv-btn-sm",
+        textContent: `📋 ${tr.pdfCopyPageText}`,
+        onClick: () => copyTextWithStatus(doc.pageText || "", tr.pdfPageTextCopied),
+      }) : null,
     );
     if (Array.isArray(doc.toc) && doc.toc.length) {
       nodes.push(el("select", {
@@ -3608,6 +3748,12 @@ function renderSubbar() {
         textContent: lbl,
         onClick: () => { m.mdMode = k; renderSubbar(); renderViewport(); },
       }))),
+      (m.mdMode === "rich" && m.mdOutlineCount >= 2) ? el("button", {
+        type: "button",
+        className: `dv-btn dv-btn-sm${m.mdOutlineOpen ? " dv-btn-accent" : ""}`,
+        textContent: `📑 ${tr.mdOutlineToggle}`,
+        onClick: () => { m.mdOutlineOpen = !m.mdOutlineOpen; renderSubbar(); renderViewport(); },
+      }) : null,
       el("button", {
         className: "dv-btn dv-btn-sm",
         textContent: tr.copySource,
@@ -3809,17 +3955,29 @@ function renderSubbar() {
             placeholder: tr.jsonSearchPlaceholder,
             "data-dv-focus-key": "json-search",
             onInput: (ev) => {
-              const focusInfo = captureFocusState();
               m.jsonSearch = ev.target.value;
-              renderViewport();
-              restoreFocusState(focusInfo);
+              scheduleJsonSearchRender();
+            },
+            onKeydown: (ev) => {
+              if (ev.key === "Enter") {
+                ev.preventDefault();
+                flushJsonSearchRender();
+              }
             },
           }),
           m.jsonSearch ? el("button", {
             className: "dv-btn dv-btn-clear",
             title: tr.sheetClearBtn,
             textContent: "✕",
-            onClick: () => { m.jsonSearch = ""; renderSubbar(); renderViewport(); },
+            onClick: () => {
+              if (jsonSearchDebounceTimer) {
+                clearTimeout(jsonSearchDebounceTimer);
+                jsonSearchDebounceTimer = null;
+              }
+              m.jsonSearch = "";
+              renderSubbar();
+              renderViewport();
+            },
           }) : null,
         ]),
       );
@@ -3967,11 +4125,19 @@ function buildPartialPreviewFooter(doc) {
   ]);
 }
 
+function refreshPartialFooterInPlace() {
+  const existing = viewportEl.querySelector(".dv-partial-footer");
+  if (!existing || !m.doc) return;
+  const next = buildPartialPreviewFooter(m.doc);
+  if (next) existing.replaceWith(next);
+  else existing.remove();
+}
+
 function renderViewport() {
   const tr = T();
   const doc = m.doc;
   const isSheetViewport = !!(doc && (doc.kind === "spreadsheet" || (doc.kind === "jsonl" && m.jsonlMode === "table")));
-  const isStageViewport = !!(doc && ((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview") && !doc.partialPreview) || (doc.kind === "mermaid" && m.mmdMode === "preview")));
+  const isStageViewport = !!(doc && (((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview")) || (doc.kind === "mermaid" && m.mmdMode === "preview")) && !doc.partialPreview));
   viewportEl.classList.toggle("dv-viewport-sheet", isSheetViewport);
   viewportEl.classList.toggle("dv-viewport-stage", isStageViewport);
   if (!doc) {
@@ -4023,15 +4189,20 @@ function renderViewport() {
           renderToolbar();
         }
         if (m.imgZoom !== "fit" && w > 0) ev.target.style.width = `${Math.round(w * Number(m.imgZoom))}px`;
+        applyImgRotationLive();
       },
     });
     if (m.imgZoom !== "fit" && m.imgNaturalSize.w > 0) {
       img.style.width = `${Math.round(m.imgNaturalSize.w * Number(m.imgZoom))}px`;
     }
+    const rotBox = el("div", { className: "dv-img-rot-box" }, [img]);
+    const imgStage = el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [rotBox]);
+    attachStageDragPan(imgStage);
     viewportEl.replaceChildren(...[
-      el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [img]),
+      imgStage,
       buildPartialPreviewFooter(doc),
     ].filter(Boolean));
+    applyImgRotationLive();
     return;
   }
 
@@ -4071,7 +4242,7 @@ function renderViewport() {
       return;
     }
     const singleInfo = m.pdfPageMap.get(doc.page || 1);
-    const singleSrc = doc.imageDataUrl || singleInfo?.imageDataUrl || "";
+    const singleSrc = singleInfo?.imageDataUrl || "";
     if (!singleSrc) {
       viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [el("div", { className: "dv-empty-title", textContent: tr.pdfLoadingHiRes })]));
       return;
@@ -4362,12 +4533,51 @@ function renderViewport() {
     const article = el("article", { className: "dv-paper dv-md-body" });
     if (doc.truncated) article.append(el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }));
     const rawHtml = parseMarkdownOffline(doc.source || "");
-    const { fragment, mermaidBlocks } = sanitizeMarkdownHtml(rawHtml);
+    const { fragment, mermaidBlocks, headings } = sanitizeMarkdownHtml(rawHtml);
     if (fragment.childNodes.length) article.append(fragment);
     else article.append(el("div", { className: "dv-empty-small", textContent: tr.mdEmpty }));
+    article.addEventListener("click", (ev) => {
+      const a = ev.target && typeof ev.target.closest == "function" ? ev.target.closest("a[data-dv-md-anchor]") : null;
+      if (!a) return;
+      ev.preventDefault();
+      const rawAnchor = a.getAttribute("data-dv-md-anchor") || "";
+      let decoded = rawAnchor;
+      try { decoded = decodeURIComponent(rawAnchor); } catch {}
+      const wanted = new Set([rawAnchor.toLowerCase(), decoded.toLowerCase(), slugifyMdHeading(decoded)]);
+      const candidates = article.querySelectorAll("[data-dv-md-slug]");
+      for (const h of candidates) {
+        const slug = String(h.getAttribute("data-dv-md-slug") || "").toLowerCase();
+        if (wanted.has(slug)) {
+          h.scrollIntoView({ block: "start", behavior: "smooth" });
+          break;
+        }
+      }
+    });
     const mdFooter = buildPartialPreviewFooter(doc);
     if (mdFooter) article.append(mdFooter);
-    viewportEl.replaceChildren(article);
+    if (headings.length !== m.mdOutlineCount) {
+      m.mdOutlineCount = headings.length;
+      renderSubbar();
+    }
+    if (m.mdOutlineOpen && headings.length >= 2) {
+      const panel = el("aside", { className: "dv-docx-outline" }, [
+        el("div", { className: "dv-tex-outline-title", textContent: `${tr.mdOutlineToggle} (${headings.length})` }),
+        ...headings.map((item) => el("button", {
+          type: "button",
+          className: "dv-tex-outline-item",
+          style: `padding-left:${6 + Math.max(0, item.level - 1) * 12}px`,
+          onClick: () => {
+            const target = article.querySelector(`#${typeof CSS < "u" && CSS.escape ? CSS.escape(item.id) : item.id}`);
+            if (target) target.scrollIntoView({ block: "start", behavior: "smooth" });
+          },
+        }, [
+          el("span", { style: "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", textContent: item.title, title: item.title }),
+        ])),
+      ]);
+      viewportEl.replaceChildren(el("div", { className: "dv-docx-layout" }, [panel, article]));
+    } else {
+      viewportEl.replaceChildren(article);
+    }
     if (mermaidBlocks.length) {
       const seq = ++m.mmdRenderSeq;
       for (const blk of mermaidBlocks) {
@@ -4431,6 +4641,7 @@ function renderViewport() {
       el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
     ]);
     const stage = el("div", { className: `dv-img-stage dv-img-bg-${m.mmdBg}` }, [holder]);
+    attachStageDragPan(stage);
     viewportEl.replaceChildren(...[
       doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
       stage,
@@ -4441,12 +4652,14 @@ function renderViewport() {
       if (res.ok && res.svgNode) {
         holder.replaceChildren(res.svgNode);
         applyMmdZoom();
+        if (typeof stage._dvSyncPannable == "function") stage._dvSyncPannable();
       } else {
         const msg = res.missingLib ? tr.mmdMissingLib : tr.mmdSyntaxError(res.error || "");
         viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
           el("div", { className: "dv-note-warn", textContent: msg }),
           el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mmdEmpty }),
-        ]));
+          buildPartialPreviewFooter(doc),
+        ].filter(Boolean)));
       }
     });
     return;
@@ -4692,7 +4905,7 @@ function renderViewport() {
 
   if (doc.kind === "office_fallback") {
     const ext = String(doc.originalExt || doc.ext || "").toUpperCase();
-    const title = doc.reason === "no_soffice" ? tr.fallbackTitleNoSoffice(ext) : tr.fallbackTitleFailed(ext);
+    const title = (doc.reason === "no_converter" || doc.reason === "no_soffice") ? tr.fallbackTitleNoSoffice(ext) : tr.fallbackTitleFailed(ext);
     const actions = [];
     if (doc.path) {
       actions.push(
@@ -4761,6 +4974,89 @@ function applyMmdZoom() {
     const match = Array.from(sel.options).find((o) => o.value === String(m.mmdZoom));
     if (match) sel.value = match.value;
   }
+  const mmdStage = viewportEl.querySelector(".dv-img-stage");
+  if (mmdStage && typeof mmdStage._dvSyncPannable == "function") mmdStage._dvSyncPannable();
+}
+
+function attachStageDragPan(stage) {
+  if (!stage) return;
+  const syncPannable = () => {
+    const canPan = stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2;
+    stage.classList.toggle("dv-pannable", canPan);
+  };
+  stage._dvSyncPannable = syncPannable;
+  stage.addEventListener("pointerenter", syncPannable);
+  let active = false;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
+  let startSL = 0;
+  let startST = 0;
+  stage.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    if (!(stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2)) return;
+    active = true;
+    moved = false;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    startSL = stage.scrollLeft;
+    startST = stage.scrollTop;
+  });
+  stage.addEventListener("pointermove", (ev) => {
+    if (!active) return;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (!moved && Math.hypot(dx, dy) > 4) {
+      moved = true;
+      stage.classList.add("dv-panning");
+      try { stage.setPointerCapture(ev.pointerId); } catch {}
+    }
+    if (moved) {
+      stage.scrollLeft = startSL - dx;
+      stage.scrollTop = startST - dy;
+      ev.preventDefault();
+    }
+  });
+  const endPan = (ev) => {
+    if (!active) return;
+    active = false;
+    if (moved) {
+      moved = false;
+      stage.classList.remove("dv-panning");
+      try { stage.releasePointerCapture(ev.pointerId); } catch {}
+    }
+  };
+  stage.addEventListener("pointerup", endPan);
+  stage.addEventListener("pointercancel", endPan);
+}
+
+function applyImgRotationLive() {
+  const img = viewportEl.querySelector(".dv-img-view");
+  const rotBox = viewportEl.querySelector(".dv-img-rot-box");
+  const deg = ((Number(m.imgRotate) || 0) % 360 + 360) % 360;
+  if (img) {
+    img.style.transform = deg ? `rotate(${deg}deg)` : "";
+    if (rotBox) {
+      if (deg % 180 !== 0) {
+        const w = img.offsetWidth || img.getBoundingClientRect().width || 0;
+        const h = img.offsetHeight || img.getBoundingClientRect().height || 0;
+        if (w > 0 && h > 0) {
+          rotBox.style.width = `${Math.round(h)}px`;
+          rotBox.style.height = `${Math.round(w)}px`;
+        }
+      } else {
+        rotBox.style.width = "";
+        rotBox.style.height = "";
+      }
+    }
+  }
+  const rotBtn = document.getElementById("dv-img-rot-btn");
+  if (rotBtn) {
+    rotBtn.textContent = T().imgRotateLabel(deg);
+    rotBtn.classList.toggle("dv-btn-accent", deg !== 0);
+  }
+  const stage = viewportEl.querySelector(".dv-img-stage");
+  if (stage && typeof stage._dvSyncPannable == "function") stage._dvSyncPannable();
 }
 
 function applyImgZoomLive() {
@@ -4784,6 +5080,7 @@ function applyImgZoomLive() {
     const hasOpt = Array.from(sel.options).some((o) => o.value === String(m.imgZoom));
     if (hasOpt) sel.value = String(m.imgZoom);
   }
+  applyImgRotationLive();
 }
 
 function applyHtmlZoomLive(prevZoom, anchor = null) {
@@ -5133,6 +5430,69 @@ function resetActiveZoom() {
       }
       return;
     }
+    if (ev.key === "Escape" && document.activeElement?.dataset?.dvFocusKey) {
+      const fk = document.activeElement.dataset.dvFocusKey;
+      if (fk === "pdf-search") {
+        ev.preventDefault();
+        if (m.pdfSearchQuery) {
+          m.pdfSearchQuery = "";
+          if (pdfSearchDebounceTimer) {
+            clearTimeout(pdfSearchDebounceTimer);
+            pdfSearchDebounceTimer = null;
+          }
+          runPdfSearch("");
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "sheet-query") {
+        ev.preventDefault();
+        if (m.sheetQuery) {
+          m.sheetQuery = "";
+          flushSheetReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk.startsWith("sheet-col-")) {
+        ev.preventDefault();
+        const ck = fk.slice("sheet-col-".length);
+        if (m.sheetColFilters[ck]) {
+          delete m.sheetColFilters[ck];
+          flushSheetReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "json-search") {
+        ev.preventDefault();
+        if (jsonSearchDebounceTimer) {
+          clearTimeout(jsonSearchDebounceTimer);
+          jsonSearchDebounceTimer = null;
+        }
+        if (m.jsonSearch) {
+          m.jsonSearch = "";
+          renderSubbar();
+          renderViewport();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+      if (fk === "jsonl-query") {
+        ev.preventDefault();
+        if (m.jsonlQuery) {
+          m.jsonlQuery = "";
+          flushJsonlReload();
+        } else {
+          document.activeElement.blur();
+        }
+        return;
+      }
+    }
     if (ev.altKey) return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
@@ -5179,6 +5539,12 @@ function resetActiveZoom() {
         goToPptSlide(cnt);
       }
     } else if (doc.kind === "image") {
+      if ((ev.key === "r" || ev.key === "R") && m.imgView === "preview") {
+        ev.preventDefault();
+        m.imgRotate = (m.imgRotate + 90) % 360;
+        applyImgRotationLive();
+        return;
+      }
       const imgs = filteredImages();
       const idx = imgs.findIndex((r) => (r.path || "").toLowerCase() === (doc.path || "").toLowerCase());
       if (imgs.length > 1 && idx >= 0) {
@@ -5309,7 +5675,7 @@ async function dvSync() {
       m.lastSelectionTs = s.ts;
       if (o > 0) m.lastTranscriptMtime = o;
       if (r > 0) m.lastUploadMtime = r;
-      await refreshList();
+      await refreshList({ silent: true });
       const diffPath = (m.doc?.path || "").toLowerCase() !== String(s.path).toLowerCase();
       const diffPage = !!(s.page && m.doc?.kind === "pdf" && m.doc.page !== s.page);
       if (!m.doc || diffPath || diffPage) await loadDocPath(s.path, { page: s.page || 1, zoom: pdfZoomNum() });
@@ -5324,7 +5690,7 @@ async function dvSync() {
       m.lastTranscriptMtime = o;
       m.lastUploadMtime = r;
       const hadNoDoc = !m.doc;
-      await refreshList();
+      await refreshList({ silent: true });
       if (hadNoDoc && m.docs.length > 0 && !m.doc) await loadDocPath(m.docs[0].path, { page: 1, zoom: pdfZoomNum() });
     }
   } catch {} finally {

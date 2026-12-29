@@ -4,7 +4,7 @@
   <p><strong>Fast, local, 100% offline preview for images, PDFs, Office files, and technical docs inside Antigravity.</strong></p>
 
   <p>
-    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.2-2563eb?style=flat-square" alt="Version v1.6.2" /></a>
+    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.3-2563eb?style=flat-square" alt="Version v1.6.3" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/formats-34-0f766e?style=flat-square" alt="34 Formats" />
@@ -72,7 +72,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 ### Option 2: Release Archive
 
-Download `doc-viewer-v1.6.2.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
+Download `doc-viewer-v1.6.3.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
 
 > Restart Antigravity or refresh your plugins list to load **Doc & Image Viewer**. On first run, missing Python dependencies are automatically installed into an isolated virtual environment at `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` (your global Python is untouched).
 
@@ -89,13 +89,13 @@ Download `doc-viewer-v1.6.2.zip` from [Releases](https://github.com/LeoSU12138/a
 
 | Category | Extensions | Key Capabilities |
 | --- | --- | --- |
-| **Images** | `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif` | Real SVG graphic view with source toggle & copy; `.tiff` and >6 MB images auto-rendered via `PyMuPDF`; fit window, `15%–800%` anchored zoom, checker/light/dark backdrop, resolution pill |
-| **PDF** | `.pdf` | Continuous lazy-loading scroll with exact page aspect ratios, **`Ctrl+F`** full-text search & snippet bar, `25%–500%` zoom, page jump, TOC jump, plain-text extraction |
+| **Images** | `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.tif` | Real SVG graphic view with source toggle & copy; `.tiff` and >6 MB images auto-rendered via `PyMuPDF`; fit window, `15%–800%` anchored zoom, 90° rotate (`R`), drag-to-pan, checker/light/dark backdrop, resolution pill |
+| **PDF** | `.pdf` | Continuous lazy-loading scroll with exact page aspect ratios, **`Ctrl+F`** full-text search & snippet bar, `25%–500%` zoom, page jump, TOC jump, plain-text extraction with one-click copy |
 | **Word** | `.docx` | Cached 1:1 PDF layout (full-text search, continuous scroll, zoom) with one-click toggle to `mammoth` Reflow View (auto heading outline) and Plain Text |
-| **Spreadsheets** | `.xlsx`, `.csv`, `.tsv` | Multi-sheet tabs, 200-row pagination (200,000-row scan cap), cross-column search, multi-column AND filters, highlighting, sticky headers/row numbers, pinned scrollbar, resize handles, TSV copy |
+| **Spreadsheets** | `.xlsx`, `.csv`, `.tsv` | Fast C-`ElementTree` XLSX reader with LRU row cache, multi-sheet tabs, 200-row pagination (200,000-row scan cap), cross-column search, multi-column AND filters, highlighting, sticky headers/row numbers, pinned scrollbar, resize handles, TSV copy |
 | **Presentations** | `.pptx` | Cached 1:1 PDF layout preserving slide ratio, masters, shapes, and fonts; speaker notes toggle, full-text search, zoom, plus instant toggle to `python-pptx` Text & Notes |
 | **WPS / ODF / Legacy Office** | `.doc`, `.wps`, `.odt`, `.ppt`, `.dps`, `.xls`, `.et`, `.ods` | On-demand isolated conversion (docs/slides → PDF, sheets → XLSX with search & filters); graceful bilingual fallback with **Open in OS** |
-| **Markdown** | `.md`, `.markdown` | Offline GFM rendering (headings, lists, task lists, quotes, code, tables, fenced ```` ```mermaid ```` blocks), source/copy toggle, strict allowlist sanitization |
+| **Markdown** | `.md`, `.markdown` | Offline GFM rendering (headings, lists, task lists, quotes, code, tables, fenced ```` ```mermaid ```` blocks), auto heading outline, working `#anchor` jumps, code-block copy, source/copy toggle, strict allowlist sanitization |
 | **HTML** | `.html`, `.htm` | Sandboxed preview (`<iframe sandbox="allow-scripts">`, no `allow-same-origin`) with strict offline CSP, `25%–400%` zoom, light/dark backdrop, source/copy toggle |
 | **Mermaid** | `.mmd`, `.mermaid` | Offline SVG rendering with `25%–500%` zoom, checker/light/dark backdrop, source/copy toggle, automatic source fallback on syntax errors |
 | **JSON / JSONL** | `.json`, `.jsonl` | `.json`: collapsible color-coded tree, search highlight, path copy, Formatted/Raw toggle. `.jsonl`: streaming pagination, expandable cards, cross-line search, bad-line badges, Card/Table/Source views |
@@ -108,9 +108,11 @@ Download `doc-viewer-v1.6.2.zip` from [Releases](https://github.com/LeoSU12138/a
 | Shortcut / Action | Behavior |
 | --- | --- |
 | **`Ctrl+F`** | Focus the active search box (PDF / 1:1 Office / spreadsheet / JSON) |
+| **`Esc`** | Clear active search / filter input (press again to blur) |
 | **`Enter` / `Shift+Enter`** | Jump to next / previous search match |
 | **`Ctrl + Scroll`** | Cursor-anchored zoom (toolbar `−` / `+` / presets zoom around viewport center) |
 | **`Ctrl+0`** | Reset zoom to default |
+| **`R`** | Rotate image 90° clockwise (drag canvas with left button to pan when zoomed) |
 | **`←` / `→`** | Flip pages, slides, or images (when focus is outside inputs) |
 | **`PageUp` / `PageDown` / `Home` / `End`** | Navigate pages in single-page mode |
 | **Drag / Double-click split divider** | Resize file list (`150px–760px`, persisted automatically); double-click resets to `268px` |
@@ -123,7 +125,8 @@ Download `doc-viewer-v1.6.2.zip` from [Releases](https://github.com/LeoSU12138/a
 
 - **Fast startup:** Sidecar `--worker` skips importing `mcp`; Language Server RPC normalizes `localhost` to `127.0.0.1` to avoid Windows IPv6 fallback delays.
 - **Persistent Office conversion:** `.docx`/`.pptx` and legacy formats convert through `LibreOffice -> Microsoft Office COM (Windows) -> WPS Office COM (Windows)` using a persistent isolated worker pool with singleflight background pre-conversion, zero window flash, and content SHA-256 + size caching.
-- **Lock-free PDF caching & encoding:** Caches PDF byte streams in memory (preventing Windows file locks), chooses PNG/JPEG smartly per page, and prefetches 2 initial pages alongside exact `pageSizes` slots so layout does not jump during scroll. Large files (>10 MB) open via safe partial previews (first 15 pages/slides, 2,000 rows/lines, or opening slice; direct disk rasterization for large images) with matching search bounds.
+- **Lock-free PDF caching & encoding:** Caches PDF byte streams in memory (preventing Windows file locks), encodes pages via a fast stdlib `zlib` PNG encoder (switching to JPEG when >320 KB and <55% size), and prefetches the next page alongside exact `pageSizes` slots so layout does not jump during scroll. Large files (>10 MB) open via safe partial previews (first 15 pages/slides, 2,000 rows/lines, or opening slice; direct disk rasterization for large images) with matching search bounds.
+- **Fast spreadsheets & LRU caches:** Reads `.xlsx` via a pure-stdlib `zipfile` + C-`ElementTree` parser (falling back to `openpyxl` when needed) with an LRU row cache for near-instant pagination and search across Excel/CSV/TSV. Rendered static/page documents, conversation lists, `state.json`, and scans all use bounded mtime/size-keyed caches, plus a non-blocking startup pre-warm thread.
 - **Lean offline bundle:** `marked@12.0.2` (MIT) is inlined into `app.html`; `mermaid@11.4.1` (MIT) is lazy-loaded on demand into an offline sandbox `iframe`. Conversation and workspace scans use suffix pre-filtering and per-scan path/stat caching alongside LRU caches.
 - **Python bootstrap:** `launcher.mjs` and `python_runtime.mjs` locate Python 3.10+ across platforms and redirect `pip` output to `stderr` so MCP `stdout` stays clean.
 

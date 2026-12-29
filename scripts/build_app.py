@@ -1011,6 +1011,39 @@ V150_CSS = f"""{CSS_START_MARKER}
     margin: 8px 0 0;
     max-width: none;
   }}
+
+  /* Markdown code copy button & image rotate/pan helpers */
+  .dv-md-code-wrap {{
+    position: relative;
+  }}
+  .dv-md-code-wrap .dv-md-code-copy {{
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+    font-size: 11px;
+    padding: 2px 7px;
+    z-index: 2;
+  }}
+  .dv-md-code-wrap:hover .dv-md-code-copy,
+  .dv-md-code-wrap:focus-within .dv-md-code-copy {{
+    opacity: 1;
+  }}
+  .dv-img-rot-box {{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: auto;
+    flex-shrink: 0;
+  }}
+  .dv-img-stage.dv-pannable {{
+    cursor: grab;
+  }}
+  .dv-img-stage.dv-panning {{
+    cursor: grabbing;
+    user-select: none;
+  }}
 {CSS_END_MARKER}
 """
 
