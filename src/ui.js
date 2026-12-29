@@ -1,4 +1,4 @@
-/* Doc & Image Viewer UI (v1.6.1) — Bilingual (Auto / zh-CN / en) */
+/* Doc & Image Viewer UI (v1.6.2) — Bilingual (Auto / zh-CN / en) */
 const IMAGE_EXTS = new Set(["svg", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tif"]);
 const LEGACY_OFFICE_EXTS = new Set(["doc", "xls", "ppt", "wps", "dps", "et", "odt", "ods"]);
 const OFFICE_EXTS = new Set(["docx", "xlsx", "csv", "tsv", "pptx", ...LEGACY_OFFICE_EXTS]);
@@ -184,7 +184,25 @@ const I18N = {
     statusReadingChunk: (cur, tot) => `正在读取文件 (${cur}/${tot})…`,
     statusChunkFailed: "分块传输失败",
     statusOpeningFile: (name) => `正在打开 ${name}…`,
-    statusFileReadFail10mb: (err) => `读取文件失败（单文件直读上限 10 MB，可点击左上角「文件栏」从本地列表打开）：${err}`,
+    statusFileReadFail10mb: (err) => `无法直接内联读取该文件且未自动匹配到本地路径，可点击左上角「文件栏」从本地列表打开：${err}`,
+    partialPreviewTitle: "仅展示部分预览",
+    partialPreviewPill: (shown, total) => total > 0 ? `仅预览前 ${shown} / ${total} 页` : "部分预览",
+    partialPreviewDesc: (info) => {
+      const sz = info?.fileSizeText || "";
+      const shown = Number(info?.shownCount) || 0;
+      const total = Number(info?.totalCount) || 0;
+      const unit = String(info?.unit || "head");
+      const head = sz ? `当前文件体积较大（${sz}），为避免占用过多内存与影响软件流畅度，` : "当前文件体积较大，为避免占用过多内存与影响软件流畅度，";
+      if (unit === "pages") return `${head}${total > 0 ? `此处仅渲染前 ${shown} 页（共 ${total} 页）。` : "此处仅渲染前部页面。"}如需查阅完整内容，请在系统默认程序中打开。`;
+      if (unit === "slides") return `${head}${total > 0 ? `此处仅渲染前 ${shown} 页幻灯片（共 ${total} 页）。` : "此处仅渲染前部幻灯片。"}如需查阅完整内容，请在系统默认程序中打开。`;
+      if (unit === "rows") return `${head}${shown > 0 ? `此处仅加载前 ${shown} 行数据。` : "此处仅加载前部数据。"}如需检索或浏览完整表格，请在系统默认程序中打开。`;
+      if (unit === "lines") return `${head}${shown > 0 ? `此处仅加载前 ${shown} 条记录。` : "此处仅加载前部记录。"}如需查阅完整文件，请在系统默认程序中打开。`;
+      if (unit === "image") return `${head}此处仅展示压缩后的预览效果。如需查看原图细节，请在系统默认程序中打开。`;
+      return `${head}此处仅展示前部内容片段。如需查阅完整内容，请在系统默认程序中打开。`;
+    },
+    partialOpenSystemBtn: "↗ 在系统默认程序中打开",
+    partialRevealBtn: "📂 定位文件",
+    partialNoPathHint: "可点击左上角「文件栏」定位本地原文件后在系统默认程序中打开。",
     statusNoResourceUri: "未收到文件资源地址",
     statusBatchRendering: (p) => `正在连续渲染第 ${p} 页起…`,
     statusBatchFailed: "批量渲染失败",
@@ -408,7 +426,25 @@ const I18N = {
     statusReadingChunk: (cur, tot) => `Loading file (${cur}/${tot})…`,
     statusChunkFailed: "Chunked upload failed",
     statusOpeningFile: (name) => `Opening ${name}…`,
-    statusFileReadFail10mb: (err) => `Failed to read file (10 MB inline limit; open \"Files\" to browse locally): ${err}`,
+    statusFileReadFail10mb: (err) => `Could not read this file inline or auto-match a local path; open "Files" to browse locally: ${err}`,
+    partialPreviewTitle: "Partial Preview Only",
+    partialPreviewPill: (shown, total) => total > 0 ? `Previewing ${shown} / ${total} pages` : "Partial Preview",
+    partialPreviewDesc: (info) => {
+      const sz = info?.fileSizeText || "";
+      const shown = Number(info?.shownCount) || 0;
+      const total = Number(info?.totalCount) || 0;
+      const unit = String(info?.unit || "head");
+      const head = sz ? `This file is large (${sz}). To keep the app responsive and avoid excessive memory usage, ` : "This file is large. To keep the app responsive and avoid excessive memory usage, ";
+      if (unit === "pages") return `${head}${total > 0 ? `only the first ${shown} of ${total} pages are rendered here.` : "only the opening pages are rendered here."} Open the file in your system app to view it in full.`;
+      if (unit === "slides") return `${head}${total > 0 ? `only the first ${shown} of ${total} slides are rendered here.` : "only the opening slides are rendered here."} Open the file in your system app to view it in full.`;
+      if (unit === "rows") return `${head}${shown > 0 ? `only the first ${shown} rows are loaded here.` : "only the opening rows are loaded here."} Open the file in your system app to browse the complete table.`;
+      if (unit === "lines") return `${head}${shown > 0 ? `only the first ${shown} records are loaded here.` : "only the opening records are loaded here."} Open the file in your system app to view the full file.`;
+      if (unit === "image") return `${head}only a downscaled preview is shown here. Open the file in your system app to inspect full resolution details.`;
+      return `${head}only the opening portion is shown here. Open the file in your system app to view the full content.`;
+    },
+    partialOpenSystemBtn: "↗ Open in System App",
+    partialRevealBtn: "📂 Reveal in Folder",
+    partialNoPathHint: "Open \"Files\" in the top-left corner to locate the local file and open it in your system app.",
     statusNoResourceUri: "No file resource URI received",
     statusBatchRendering: (p) => `Rendering pages starting at ${p}…`,
     statusBatchFailed: "Batch render failed",
@@ -498,7 +534,7 @@ const I18N = {
 };
 
 const ue = typeof window < "u" && window.sidecar && typeof window.sidecar.fetch == "function" ? window.sidecar : null;
-const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.1" }, {});
+const Ke = ue ? null : new ec({ name: "doc-viewer", version: "1.6.2" }, {});
 
 const m = {
   isSidecar: !!ue,
@@ -846,6 +882,7 @@ async function fetchVisiblePdfPages(explicitStartPage = 0) {
     start_page: targetStart,
     count: 5,
     zoom: renderZoom,
+    max_pages: doc.partialPreview && doc.pageCount ? doc.pageCount : 0,
   }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
   if (res?.cacheMiss && blobKey && m.blobMap.has(blobKey)) {
     const cached = m.blobMap.get(blobKey);
@@ -857,6 +894,7 @@ async function fetchVisiblePdfPages(explicitStartPage = 0) {
         start_page: targetStart,
         count: 5,
         zoom: renderZoom,
+        max_pages: doc.partialPreview && doc.pageCount ? doc.pageCount : 0,
       }).catch(() => null);
     }
   }
@@ -909,6 +947,7 @@ async function refreshVisiblePdfHiRes() {
       start_page: pg,
       count: 1,
       zoom: needZoom,
+      max_pages: doc.partialPreview && doc.pageCount ? doc.pageCount : 0,
     }).catch(() => null);
     if (seq !== pdfHiResSeq || !m.doc || m.doc.kind !== "pdf" || m.pdfDocKey !== docKey || m.pdfMode !== "single") return;
     const pgObj = res?.ok && Array.isArray(res.pages) ? res.pages[0] : null;
@@ -945,6 +984,7 @@ async function refreshVisiblePdfHiRes() {
     start_page: startPg,
     count: 3,
     zoom: needZoom,
+    max_pages: doc.partialPreview && doc.pageCount ? doc.pageCount : 0,
   }).catch(() => null);
   if (seq !== pdfHiResSeq || !m.doc || m.doc.kind !== "pdf" || m.pdfDocKey !== docKey || m.pdfMode !== "batch") return;
   if (!res || !res.ok || !Array.isArray(res.pages)) return;
@@ -1094,6 +1134,7 @@ async function runPdfSearch(rawQuery) {
     blob_key: blobKey,
     query: q,
     max_hits: 120,
+    max_pages: doc.partialPreview ? (Number(doc.pageCount) || 0) : 0,
   }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
   if (seq !== m.pdfSearchSeq) return;
   m.pdfSearchBusy = false;
@@ -1892,6 +1933,7 @@ async function openFileEntry(e) {
           name: n,
           size: -1,
           workspace: m.workspace || "",
+          resource_uri: t,
         });
         if (i?.ok && i.path) s = i.path;
       } catch {}
@@ -2586,12 +2628,12 @@ async function loadPdfBatch(e, t) {
   setStatus(T().statusBatchRendering(t));
   renderSubbar();
   const s = Math.min(1.8, Math.max(1.25, pdfZoomNum()));
-  let n = await callTool("app_get_pdf_batch", { path: r, blob_key: o, start_page: t, count: 5, zoom: s });
+  let n = await callTool("app_get_pdf_batch", { path: r, blob_key: o, start_page: t, count: 5, zoom: s, max_pages: m.doc?.partialPreview && m.doc?.pageCount ? m.doc.pageCount : 0 });
   if (n?.cacheMiss && o && m.blobMap.has(o)) {
     const c = m.blobMap.get(o);
     const u = await uploadAndLoadBlob(o, c.name, c.b64, { page: t, zoom: s });
     if (u?.ok !== false) {
-      n = await callTool("app_get_pdf_batch", { path: r, blob_key: o, start_page: t, count: 5, zoom: s });
+      n = await callTool("app_get_pdf_batch", { path: r, blob_key: o, start_page: t, count: 5, zoom: s, max_pages: m.doc?.partialPreview && m.doc?.pageCount ? m.doc.pageCount : 0 });
     }
   }
   m.pdfBatchLoading = false;
@@ -3271,6 +3313,13 @@ function renderSubbar() {
           : tr.convertedViaLo(doc.convertedFrom);
       nodes.push(el("span", { className: "dv-converted-pill", textContent: viaTxt }));
     }
+    if (doc.partialPreview) {
+      const pInfo = doc.partialPreviewInfo || {};
+      nodes.push(el("span", {
+        className: "dv-partial-pill",
+        textContent: tr.partialPreviewPill(Number(pInfo.shownCount) || doc.pageCount || 0, Number(pInfo.totalCount) || doc.totalPageCount || 0),
+      }));
+    }
     const zOpts = [["fit", tr.fitWidth], ["0.5", "50%"], ["0.75", "75%"], ["1", "100%"], ["1.25", "125%"], ["1.5", "150%"], ["2", "200%"], ["3", "300%"], ["4", "400%"]];
     const zSel = el("select", {
       id: "dv-pdf-zoom-sel",
@@ -3433,6 +3482,12 @@ function renderSubbar() {
           ? tr.convertedViaWps(doc.convertedFrom)
           : tr.convertedViaLo(doc.convertedFrom);
       nodes.push(el("span", { className: "dv-converted-pill", textContent: viaTxt }));
+    }
+    if (doc.partialPreview) {
+      nodes.push(el("span", {
+        className: "dv-partial-pill",
+        textContent: tr.partialPreviewPill(0, 0),
+      }));
     }
     const sheets = Array.isArray(doc.sheets) ? doc.sheets : [];
     if (sheets.length > 1) {
@@ -3879,11 +3934,44 @@ function renderSubbar() {
   subbarEl.replaceChildren(...nodes);
 }
 
+function buildPartialPreviewFooter(doc) {
+  if (!doc || !doc.partialPreview) return null;
+  const tr = T();
+  const info = doc.partialPreviewInfo || {
+    fileSize: Number(doc.size) || 0,
+    fileSizeText: doc.sizeText || "",
+    unit: doc.kind === "pdf" ? "pages" : doc.kind === "pptx" ? "slides" : doc.kind === "spreadsheet" ? "rows" : doc.kind === "jsonl" ? "lines" : doc.kind === "image" ? "image" : "head",
+    shownCount: doc.kind === "pdf" ? (Number(doc.pageCount) || 0) : doc.kind === "pptx" ? (Number(doc.slideCount) || 0) : 0,
+    totalCount: doc.kind === "pdf" ? (Number(doc.totalPageCount) || 0) : doc.kind === "pptx" ? (Number(doc.totalSlideCount) || 0) : 0,
+  };
+  const actions = doc.path
+    ? el("div", { className: "dv-partial-footer-actions" }, [
+        el("button", {
+          type: "button",
+          className: "dv-btn dv-btn-sm dv-btn-primary",
+          textContent: tr.partialOpenSystemBtn,
+          onClick: () => openInSystem("open"),
+        }),
+        el("button", {
+          type: "button",
+          className: "dv-btn dv-btn-sm",
+          textContent: tr.partialRevealBtn,
+          onClick: () => openInSystem("reveal"),
+        }),
+      ])
+    : el("div", { className: "dv-partial-footer-hint", textContent: tr.partialNoPathHint });
+  return el("div", { className: "dv-partial-footer" }, [
+    el("div", { className: "dv-partial-footer-title", textContent: tr.partialPreviewTitle }),
+    el("div", { className: "dv-partial-footer-desc", textContent: tr.partialPreviewDesc(info) }),
+    actions,
+  ]);
+}
+
 function renderViewport() {
   const tr = T();
   const doc = m.doc;
   const isSheetViewport = !!(doc && (doc.kind === "spreadsheet" || (doc.kind === "jsonl" && m.jsonlMode === "table")));
-  const isStageViewport = !!(doc && ((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview")) || (doc.kind === "mermaid" && m.mmdMode === "preview")));
+  const isStageViewport = !!(doc && ((doc.kind === "image" && (!doc.isSvg || m.imgView === "preview") && !doc.partialPreview) || (doc.kind === "mermaid" && m.mmdMode === "preview")));
   viewportEl.classList.toggle("dv-viewport-sheet", isSheetViewport);
   viewportEl.classList.toggle("dv-viewport-stage", isStageViewport);
   if (!doc) {
@@ -3901,15 +3989,19 @@ function renderViewport() {
   }
 
   if (doc.kind === "image") {
-    if (doc.isSvg && m.imgView === "source") {
+    if (doc.isSvg && (m.imgView === "source" || (!doc.imageDataUrl && doc.svgSource))) {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.svgTruncated ? el("div", { className: "dv-note-warn", textContent: tr.svgTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: doc.svgSource || tr.svgEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     if (!doc.imageDataUrl) {
-      viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [el("div", { className: "dv-empty-title", textContent: tr.loadingImage })]));
+      viewportEl.replaceChildren(el("div", { className: "dv-empty" }, [
+        el("div", { className: "dv-empty-title", textContent: doc.partialPreview ? tr.partialPreviewTitle : tr.loadingImage }),
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const img = el("img", {
@@ -3936,7 +4028,10 @@ function renderViewport() {
     if (m.imgZoom !== "fit" && m.imgNaturalSize.w > 0) {
       img.style.width = `${Math.round(m.imgNaturalSize.w * Number(m.imgZoom))}px`;
     }
-    viewportEl.replaceChildren(el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [img]));
+    viewportEl.replaceChildren(...[
+      el("div", { className: `dv-img-stage dv-img-bg-${m.imgBg}` }, [img]),
+      buildPartialPreviewFooter(doc),
+    ].filter(Boolean));
     return;
   }
 
@@ -3946,7 +4041,8 @@ function renderViewport() {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         el("div", { className: "dv-paper-label", textContent: tr.pdfTextLabel(doc.page || 1) }),
         el("pre", { className: "dv-plain-pre", textContent: doc.pageText || tr.pdfNoText }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     if (m.pdfMode === "batch") {
@@ -3968,6 +4064,8 @@ function renderViewport() {
         }
         stack.append(el("div", { className: "dv-pdf-card", "data-dv-pdf-page": String(pg) }, cardChildren));
       }
+      const pFooter = buildPartialPreviewFooter(doc);
+      if (pFooter) stack.append(pFooter);
       viewportEl.replaceChildren(stack);
       scheduleVisiblePdfFetch(20);
       return;
@@ -3990,7 +4088,8 @@ function renderViewport() {
     }
     viewportEl.replaceChildren(el("div", { className: "dv-pdf-stack" }, [
       el("div", { className: "dv-pdf-card" }, singleCardChildren),
-    ]));
+      buildPartialPreviewFooter(doc),
+    ].filter(Boolean)));
     schedulePdfHiResRefresh(320);
     return;
   }
@@ -3999,7 +4098,8 @@ function renderViewport() {
     if (m.docxMode === "text") {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         el("pre", { className: "dv-plain-pre", textContent: doc.plainText || tr.docxEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const article = el("article", { className: "dv-paper dv-docx-body" });
@@ -4018,6 +4118,8 @@ function renderViewport() {
     } else {
       article.append(el("div", { className: "dv-empty-small", textContent: tr.docxEmpty }));
     }
+    const docxFooter = buildPartialPreviewFooter(doc);
+    if (docxFooter) article.append(docxFooter);
     if (outline.length !== m.docxOutlineCount) {
       m.docxOutlineCount = outline.length;
       renderSubbar();
@@ -4242,6 +4344,8 @@ function renderViewport() {
     if (doc.scanTruncated) wrapNodes.push(el("div", { className: "dv-note-warn", textContent: tr.sheetScanTruncated }));
     const tblEl = el("table", { className: "dv-sheet-table", style: `--dv-sheet-zoom:${m.sheetZoom || 1};` }, [thead, tbody]);
     wrapNodes.push(el("div", { className: "dv-sheet-wrap" }, [tblEl]));
+    const sheetFooter = buildPartialPreviewFooter(doc);
+    if (sheetFooter) wrapNodes.push(sheetFooter);
     viewportEl.replaceChildren(...wrapNodes);
     return;
   }
@@ -4251,7 +4355,8 @@ function renderViewport() {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mdEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const article = el("article", { className: "dv-paper dv-md-body" });
@@ -4260,6 +4365,8 @@ function renderViewport() {
     const { fragment, mermaidBlocks } = sanitizeMarkdownHtml(rawHtml);
     if (fragment.childNodes.length) article.append(fragment);
     else article.append(el("div", { className: "dv-empty-small", textContent: tr.mdEmpty }));
+    const mdFooter = buildPartialPreviewFooter(doc);
+    if (mdFooter) article.append(mdFooter);
     viewportEl.replaceChildren(article);
     if (mermaidBlocks.length) {
       const seq = ++m.mmdRenderSeq;
@@ -4288,7 +4395,8 @@ function renderViewport() {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.htmlEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const stage = el("div", { className: `dv-html-stage${m.htmlBg === "dark" ? " dark" : ""}` });
@@ -4302,6 +4410,8 @@ function renderViewport() {
     frame.srcdoc = buildSandboxedHtmlSrcdoc(doc.source || "", m.htmlBg);
     scrollWrap.append(frame);
     stage.append(scrollWrap);
+    const htmlFooter = buildPartialPreviewFooter(doc);
+    if (htmlFooter) stage.append(htmlFooter);
     viewportEl.replaceChildren(stage);
     applyHtmlZoomLive();
     return;
@@ -4312,7 +4422,8 @@ function renderViewport() {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.mmdEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const seq = ++m.mmdRenderSeq;
@@ -4320,10 +4431,11 @@ function renderViewport() {
       el("div", { className: "dv-empty-small", textContent: tr.mmdRendering }),
     ]);
     const stage = el("div", { className: `dv-img-stage dv-img-bg-${m.mmdBg}` }, [holder]);
-    viewportEl.replaceChildren(
-      doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : "",
+    viewportEl.replaceChildren(...[
+      doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
       stage,
-    );
+      buildPartialPreviewFooter(doc),
+    ].filter(Boolean));
     renderMermaidSvg(doc.source || "", m.mmdBg === "dark" ? "dark" : "light").then((res) => {
       if (seq !== m.mmdRenderSeq) return;
       if (res.ok && res.svgNode) {
@@ -4377,6 +4489,8 @@ function renderViewport() {
     const aspect = Number(doc.slideAspect) > 0 ? Number(doc.slideAspect) : 0;
     const stackStyle = aspect ? `--dv-ppt-zoom:${z};--dv-slide-aspect:${aspect};` : `--dv-ppt-zoom:${z};`;
     const stack = el("div", { className: "dv-pdf-stack dv-ppt-stack", style: stackStyle }, cards);
+    const pptFooter = buildPartialPreviewFooter(doc);
+    if (pptFooter) stack.append(pptFooter);
     viewportEl.replaceChildren(stack);
     return;
   }
@@ -4386,16 +4500,18 @@ function renderViewport() {
     if (!doc.valid || !parsedInfo.valid) {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.parseError ? el("div", { className: "dv-note-warn", textContent: tr.jsonInvalidWarn(doc.parseError) }) : null,
-        doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
+        doc.truncated && !doc.partialPreview ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: doc.source || tr.jsonEmpty }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     if (m.jsonMode === "raw" || m.jsonMode === "pretty") {
       viewportEl.replaceChildren(el("div", { className: "dv-paper dv-text-paper" }, [
         doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null,
         el("pre", { className: "dv-plain-pre", textContent: m.jsonMode === "pretty" ? (doc.pretty || doc.source || tr.jsonEmpty) : (doc.source || tr.jsonEmpty) }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       return;
     }
     const tree = buildJsonTreeEl(parsedInfo.obj, {
@@ -4407,7 +4523,7 @@ function renderViewport() {
         renderViewport();
       },
     });
-    const wrap = [doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null, tree].filter(Boolean);
+    const wrap = [doc.truncated ? el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }) : null, tree, buildPartialPreviewFooter(doc)].filter(Boolean);
     viewportEl.replaceChildren(...wrap);
     return;
   }
@@ -4426,7 +4542,8 @@ function renderViewport() {
     if (m.jsonlMode === "source") {
       wrapNodes.push(el("div", { className: "dv-paper dv-text-paper" }, [
         el("pre", { className: "dv-plain-pre", textContent: records.map((r) => `${r.line}: ${r.raw}`).join("\n") }),
-      ]));
+        buildPartialPreviewFooter(doc),
+      ].filter(Boolean)));
       viewportEl.replaceChildren(...wrapNodes);
       return;
     }
@@ -4460,7 +4577,9 @@ function renderViewport() {
         ]);
       }));
       const tblEl = el("table", { className: "dv-sheet-table", style: `--dv-sheet-zoom:${m.sheetZoom || 1};` }, [thead, tbody]);
-    wrapNodes.push(el("div", { className: "dv-sheet-wrap" }, [tblEl]));
+      wrapNodes.push(el("div", { className: "dv-sheet-wrap" }, [tblEl]));
+      const jlTblFooter = buildPartialPreviewFooter(doc);
+      if (jlTblFooter) wrapNodes.push(jlTblFooter);
       viewportEl.replaceChildren(...wrapNodes);
       return;
     }
@@ -4507,6 +4626,8 @@ function renderViewport() {
       return el("div", { className: `dv-jsonl-card${rec.valid ? "" : " invalid"}` }, children);
     }));
     wrapNodes.push(list);
+    const jlCardFooter = buildPartialPreviewFooter(doc);
+    if (jlCardFooter) wrapNodes.push(jlCardFooter);
     viewportEl.replaceChildren(...wrapNodes);
     return;
   }
@@ -4539,6 +4660,8 @@ function renderViewport() {
     if (lines.length > maxRenderLines) {
       codeWrap.append(el("div", { className: "dv-note-warn", textContent: tr.textTruncatedWarn }));
     }
+    const texFooter = buildPartialPreviewFooter(doc);
+    if (texFooter) codeWrap.append(texFooter);
     const layoutChildren = [];
     if (m.texOutlineOpen) {
       const panel = el("aside", { className: "dv-tex-outline" }, [

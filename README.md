@@ -4,7 +4,7 @@
   <p><strong>Fast, local, 100% offline preview for images, PDFs, Office files, and technical docs inside Antigravity.</strong></p>
 
   <p>
-    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.1-2563eb?style=flat-square" alt="Version v1.6.1" /></a>
+    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.2-2563eb?style=flat-square" alt="Version v1.6.2" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/formats-34-0f766e?style=flat-square" alt="34 Formats" />
@@ -72,7 +72,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 ### Option 2: Release Archive
 
-Download `doc-viewer-v1.6.1.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
+Download `doc-viewer-v1.6.2.zip` from [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) and extract it into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows) so that `.../plugins/doc-viewer/plugin.json` exists.
 
 > Restart Antigravity or refresh your plugins list to load **Doc & Image Viewer**. On first run, missing Python dependencies are automatically installed into an isolated virtual environment at `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` (your global Python is untouched).
 
@@ -80,7 +80,7 @@ Download `doc-viewer-v1.6.1.zip` from [Releases](https://github.com/LeoSU12138/a
 
 | Entrypoint | Where to Open | Scope & Behavior |
 | --- | --- | --- |
-| **Default File Viewer** (`file`) | Click a supported file in chat or the file bar | Registers **30** formats by default; inline `antigravity-file://` reads up to 10 MB with automatic local-path fallback for larger files. |
+| **Default File Viewer** (`file`) | Click a supported file in chat or the file bar | Registers **30** formats by default. Large files (>10 MB) are no longer blocked: the viewer resolves the local file automatically and renders a partial preview (first 15 pages/slides, 2,000 rows/lines, or opening slice) with a bottom card to open the full file in your system app. |
 | **Left Sidebar** (`global`) | **`Plugins`** → **`Doc & Image Viewer`** | Full-page view across all **34** formats, with a dropdown to switch conversations or toggle to **Workspace**. |
 | **Conversation Side Pane** (`AUX_PANE`) | `Overview` → `Plugins` → **`Doc & Image Viewer`** (or Side Pane **`+`**) | Runs alongside chat; right-click to **Pin Tab** and toggle anytime with **`◫`** (`Ctrl+Shift+B`). |
 | **Inline Chat Sync** (`open_document`) | Invoked by the assistant in conversation | Renders an inline preview card and syncs the active file and page to open viewer panes. |
@@ -123,8 +123,8 @@ Download `doc-viewer-v1.6.1.zip` from [Releases](https://github.com/LeoSU12138/a
 
 - **Fast startup:** Sidecar `--worker` skips importing `mcp`; Language Server RPC normalizes `localhost` to `127.0.0.1` to avoid Windows IPv6 fallback delays.
 - **Persistent Office conversion:** `.docx`/`.pptx` and legacy formats convert through `LibreOffice -> Microsoft Office COM (Windows) -> WPS Office COM (Windows)` using a persistent isolated worker pool with singleflight background pre-conversion, zero window flash, and content SHA-256 + size caching.
-- **Lock-free PDF caching & encoding:** Caches PDF byte streams in memory (preventing Windows file locks), chooses PNG/JPEG smartly per page, and prefetches 2 initial pages alongside exact `pageSizes` slots so layout does not jump during scroll.
-- **Lean offline bundle:** `marked@12.0.2` (MIT) is inlined into `app.html`; `mermaid@11.4.1` (MIT) is lazy-loaded on demand into an offline sandbox `iframe`. LRU caches cover conversation scans and file fingerprints.
+- **Lock-free PDF caching & encoding:** Caches PDF byte streams in memory (preventing Windows file locks), chooses PNG/JPEG smartly per page, and prefetches 2 initial pages alongside exact `pageSizes` slots so layout does not jump during scroll. Large files (>10 MB) open via safe partial previews (first 15 pages/slides, 2,000 rows/lines, or opening slice; direct disk rasterization for large images) with matching search bounds.
+- **Lean offline bundle:** `marked@12.0.2` (MIT) is inlined into `app.html`; `mermaid@11.4.1` (MIT) is lazy-loaded on demand into an offline sandbox `iframe`. Conversation and workspace scans use suffix pre-filtering and per-scan path/stat caching alongside LRU caches.
 - **Python bootstrap:** `launcher.mjs` and `python_runtime.mjs` locate Python 3.10+ across platforms and redirect `pip` output to `stderr` so MCP `stdout` stays clean.
 
 </details>

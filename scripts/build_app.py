@@ -952,6 +952,65 @@ V150_CSS = f"""{CSS_START_MARKER}
   .dv-main.dv-chrome-collapsed .dv-chrome-toggle:focus-visible {{
     opacity: 1;
   }}
+
+  /* Large-file partial preview footer & badge */
+  .dv-partial-pill {{
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+    white-space: nowrap;
+  }}
+  .dv-partial-footer {{
+    width: 100%;
+    max-width: 820px;
+    margin: 16px auto 8px;
+    padding: 16px 20px;
+    border-radius: 10px;
+    border: 1px solid #f5d08a;
+    background: #fffbeb;
+    color: #78350f;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    box-shadow: 0 2px 10px rgba(120, 53, 15, 0.06);
+  }}
+  .dv-partial-footer-title {{
+    font-size: 14px;
+    font-weight: 700;
+    color: #92400e;
+  }}
+  .dv-partial-footer-desc {{
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: #78350f;
+    max-width: 640px;
+  }}
+  .dv-partial-footer-actions {{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }}
+  .dv-partial-footer-hint {{
+    font-size: 12px;
+    color: #92400e;
+    opacity: 0.9;
+  }}
+  .dv-viewport.dv-viewport-sheet > .dv-partial-footer {{
+    flex-shrink: 0;
+    margin: 8px 0 0;
+    max-width: none;
+  }}
 {CSS_END_MARKER}
 """
 

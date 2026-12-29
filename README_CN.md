@@ -4,7 +4,7 @@
   <p><strong>在 Antigravity 内快速、本地、100% 离线预览图片、PDF、Office 及常见技术文档。</strong></p>
 
   <p>
-    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.1-2563eb?style=flat-square" alt="Version v1.6.1" /></a>
+    <a href="https://github.com/LeoSU12138/agy-docview/releases/latest"><img src="https://img.shields.io/badge/version-v1.6.2-2563eb?style=flat-square" alt="Version v1.6.2" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/formats-34-0f766e?style=flat-square" alt="34 Formats" />
@@ -72,7 +72,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 ### 方式二：Release 压缩包
 
-前往 [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) 下载 `doc-viewer-v1.6.1.zip`，解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`），确保最终存在 `.../plugins/doc-viewer/plugin.json`。
+前往 [Releases](https://github.com/LeoSU12138/agy-docview/releases/latest) 下载 `doc-viewer-v1.6.2.zip`，解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`），确保最终存在 `.../plugins/doc-viewer/plugin.json`。
 
 > 重启 Antigravity 或刷新插件列表即可加载 **Doc & Image Viewer**。首次启动若缺少 Python 依赖，插件会自动在 `~/.gemini/antigravity/plugin_data/doc-viewer/.venv` 创建独立环境并安装，不污染全局 Python。
 
@@ -80,7 +80,7 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 | 入口 | 打开位置 | 范围与行为 |
 | --- | --- | --- |
-| **默认文件查看器**（`file`） | 在对话或文件栏点击受支持文件 | 默认接管 **30** 种格式；`antigravity-file://` 直读上限 10 MB，超限时自动尝试匹配本地路径打开。 |
+| **默认文件查看器**（`file`） | 在对话或文件栏点击受支持文件 | 默认接管 **30** 种格式。超过 10 MB 的大文件不再被硬阻断，而是自动匹配本地路径并仅渲染前部内容（前 15 页/幻灯片、前 2,000 行/条或前部文本片段），并在末尾提示前往系统默认程序查看完整内容。 |
 | **左侧栏全屏视图**（`global`） | **`Plugins`** → **`Doc & Image Viewer`** | 独立全屏浏览全部 **34** 种格式，可下拉切换对话或切换至 **Workspace**。 |
 | **对话右侧辅助面板**（`AUX_PANE`） | `Overview` → `Plugins` → **`Doc & Image Viewer`**（或 Side Pane **`+`**） | 与对话并排显示；右键标签页 **Pin Tab** 后可用 **`◫`**（`Ctrl+Shift+B`）随时展开/收起。 |
 | **对话内唤起与同步**（`open_document`） | 助手在对话中调用 `open_document` | 在对话内渲染预览卡片，并自动将选中文件与页码同步到已打开的面板。 |
@@ -123,8 +123,8 @@ git clone --progress https://github.com/LeoSU12138/agy-docview.git ~/.gemini/con
 
 - **快速冷启动：** Sidecar `--worker` 跳过 `mcp` 导入；Language Server RPC 自动将 `localhost` 归一化为 `127.0.0.1`，规避 Windows IPv6 回退延迟。
 - **持久化 Office 转换：** `.docx`/`.pptx` 与旧版格式按 `LibreOffice -> Microsoft Office COM (Windows) -> WPS Office COM (Windows)` 顺序经持久化隔离子进程池与后台 Singleflight 预转换，无窗口闪烁，按内容 SHA-256 + 大小缓存。
-- **无文件锁 PDF 缓存与智能编码：** PDF 以内存字节流缓存（避免 Windows 锁死原文件），按页自动选择 PNG/JPEG 编码，首屏预送 2 页并保留真实 `pageSizes` 占位比例以减少滚动跳动。
-- **轻量离线资源：** `marked@12.0.2`（MIT）内联至 `app.html`；`mermaid@11.4.1`（MIT）改为按需懒加载至离线沙箱 `iframe`。对话扫描与文件指纹均配备 LRU 缓存。
+- **无文件锁 PDF 缓存与智能编码：** PDF 以内存字节流缓存（避免 Windows 锁死原文件），按页自动选择 PNG/JPEG 编码，首屏预送 2 页并保留真实 `pageSizes` 占位比例以减少滚动跳动。超过 10 MB 的大文件自动启用部分预览（前 15 页/幻灯片、前 2,000 行/条或前部片段，大图直读磁盘缩放渲染），并同步限定全文搜索页数上限。
+- **轻量离线资源：** `marked@12.0.2`（MIT）内联至 `app.html`；`mermaid@11.4.1`（MIT）改为按需懒加载至离线沙箱 `iframe`。对话与工作区扫描采用后缀预过滤及单次路径/stat 缓存，并配备 LRU 缓存。
 - **跨平台 Python 引导：** `launcher.mjs` 与 `python_runtime.mjs` 自动探测 Python 3.10+，并将 `pip` 输出重定向到 `stderr`，保证 MCP `stdout` 协议通道纯净。
 
 </details>

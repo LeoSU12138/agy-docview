@@ -14,6 +14,7 @@ import locale
 import os
 import re
 import shutil
+import stat as stat_mod
 import subprocess
 import sys
 import tempfile
@@ -163,6 +164,13 @@ MAX_LATEX_SOURCE_CHARS = 1_000_000
 MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024
 MAX_PPTX_TOTAL_IMAGE_BYTES = 6_000_000
 MAX_COM_CONVERT_BYTES = 80 * 1024 * 1024
+LARGE_FILE_THRESHOLD_BYTES = 10 * 1024 * 1024
+LARGE_PDF_PREVIEW_PAGES = 15
+LARGE_PPTX_PREVIEW_SLIDES = 15
+LARGE_DOCX_HTML_LEN = 600_000
+LARGE_TEXT_HEAD_BYTES = 1 * 1024 * 1024
+LARGE_SHEET_PREVIEW_ROWS = 2_000
+LARGE_JSONL_PREVIEW_LINES = 2_000
 SOFFICE_TIMEOUT_SEC = 60
 OFFICE_COM_TIMEOUT_SEC = 45
 LATEX_TIMEOUT_SEC = 90
@@ -231,8 +239,8 @@ FILE_META: dict[str, Any] = {
 }
 APP_ONLY_META: dict[str, Any] = {"ui": {"visibility": ["app"]}}
 MAX_BLOB_CACHE_ITEMS = 8
-MAX_BLOB_CACHE_TOTAL_BYTES = 48 * 1024 * 1024
-MAX_SINGLE_BLOB_BYTES = 12 * 1024 * 1024
+MAX_BLOB_CACHE_TOTAL_BYTES = 80 * 1024 * 1024
+MAX_SINGLE_BLOB_BYTES = 50 * 1024 * 1024
 
 _BLOB_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _BLOB_STAGING: dict[str, dict[str, Any]] = {}
@@ -491,26 +499,31 @@ def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, A
                         continue
                     _walk(Path(entry.path), depth + 1)
                 elif entry.is_file(follow_symlinks=False):
-                    ext = Path(entry.name).suffix.lower()
+                    name = entry.name
+                    ext = os.path.splitext(name)[1].lower()
                     if ext not in SUPPORTED_EXTS:
                         continue
                     st = entry.stat(follow_symlinks=False)
-                    full = Path(entry.path)
-                    try:
-                        if full.resolve(strict=False) == APP_HTML_RESOLVED:
-                            continue
-                    except Exception:
-                        pass
-                    try:
-                        rel = str(full.relative_to(workspace)).replace("\\", "/")
-                    except ValueError:
-                        rel = str(full).replace("\\", "/")
+                    full_str = entry.path.replace("\\", "/")
+                    if name.lower() == "app.html":
+                        try:
+                            if Path(entry.path).resolve(strict=False) == APP_HTML_RESOLVED:
+                                continue
+                        except Exception:
+                            pass
+                    if full_str_prefix_match := full_str[:ws_prefix_len].lower() == ws_prefix_low:
+                        rel = full_str[ws_prefix_len:]
+                    else:
+                        try:
+                            rel = str(Path(entry.path).relative_to(workspace)).replace("\\", "/")
+                        except ValueError:
+                            rel = full_str
                     found.append(
                         (
                             st.st_mtime,
                             {
-                                "name": entry.name,
-                                "path": str(full).replace("\\", "/"),
+                                "name": name,
+                                "path": full_str,
                                 "relPath": rel,
                                 "ext": ext.lstrip("."),
                                 "size": st.st_size,
@@ -522,6 +535,10 @@ def _scan_docs(workspace: Path, limit: int = MAX_LIST_FILES) -> list[dict[str, A
             except OSError:
                 continue
 
+    ws_str = str(workspace).replace("\\", "/").rstrip("/")
+    ws_prefix = ws_str + "/"
+    ws_prefix_low = ws_prefix.lower()
+    ws_prefix_len = len(ws_prefix)
     _walk(workspace, 0)
     found.sort(key=lambda item: item[0], reverse=True)
     result = [item[1] for item in found[:limit]]
@@ -847,39 +864,61 @@ def _scan_conversation_docs(
 
     role_map = ROLE_LABELS[eff_lang]
     records: dict[str, dict[str, Any]] = {}
+    norm_cache: dict[tuple[str, bool], Path | None] = {}
+    stat_cache: dict[str, os.stat_result | None] = {}
+
+    ws_resolved: Path | None = None
+    if workspace is not None:
+        try:
+            ws_resolved = workspace.resolve(strict=False)
+        except Exception:
+            ws_resolved = workspace
+    try:
+        builtin_dir: Path | None = (APP_DATA_DIR / "builtin").resolve(strict=False)
+    except Exception:
+        builtin_dir = None
+    try:
+        mcp_dir: Path | None = (APP_DATA_DIR / "mcp").resolve(strict=False)
+    except Exception:
+        mcp_dir = None
+    try:
+        plugins_root: Path | None = (Path.home() / ".gemini" / "config" / "plugins").resolve(strict=False)
+    except Exception:
+        plugins_root = None
+
+    def _cached_file_stat(rp: Path) -> os.stat_result | None:
+        skey = str(rp).lower()
+        if skey in stat_cache:
+            return stat_cache[skey]
+        try:
+            st = rp.stat()
+            val = st if stat_mod.S_ISREG(st.st_mode) else None
+        except OSError:
+            val = None
+        stat_cache[skey] = val
+        return val
 
     def _is_internal_plugin_read(rp: Path, role_key: str) -> bool:
         if role_key != "read":
             return False
-        ws_resolved: Path | None = None
-        if workspace is not None:
-            try:
-                ws_resolved = workspace.resolve(strict=False)
-            except Exception:
-                ws_resolved = workspace
         if ws_resolved is not None and (rp == ws_resolved or ws_resolved in rp.parents):
             return False
-        try:
-            builtin_dir = (APP_DATA_DIR / "builtin").resolve(strict=False)
-            mcp_dir = (APP_DATA_DIR / "mcp").resolve(strict=False)
-            if builtin_dir in rp.parents or mcp_dir in rp.parents:
-                return True
-        except Exception:
-            pass
-        if rp.name.lower() in INTERNAL_PLUGIN_DOC_NAMES:
-            try:
-                plugins_root = (Path.home() / ".gemini" / "config" / "plugins").resolve(strict=False)
-                if plugins_root in rp.parents:
-                    return True
-            except Exception:
-                pass
+        if builtin_dir is not None and builtin_dir in rp.parents:
+            return True
+        if mcp_dir is not None and mcp_dir in rp.parents:
+            return True
+        if rp.name.lower() in INTERNAL_PLUGIN_DOC_NAMES and plugins_root is not None and plugins_root in rp.parents:
+            return True
         return False
 
-    def _record_file(p: Path, priority: int, role_key: str, step: int) -> None:
-        try:
-            rp = p.resolve(strict=False)
-        except Exception:
+    def _record_file(p: Path, priority: int, role_key: str, step: int, already_resolved: bool = False) -> None:
+        if already_resolved:
             rp = p
+        else:
+            try:
+                rp = p.resolve(strict=False)
+            except Exception:
+                rp = p
         if _path_is_internal_skip(rp):
             return
         if rp == APP_HTML_RESOLVED:
@@ -897,10 +936,7 @@ def _scan_conversation_docs(
             if step > existing["step"]:
                 existing["step"] = step
             return
-        try:
-            if not rp.is_file():
-                return
-        except OSError:
+        if _cached_file_stat(rp) is None:
             return
         records[key] = {
             "path": rp,
@@ -909,26 +945,28 @@ def _scan_conversation_docs(
             "step": step,
         }
 
-    def _record_compiled_sibling(src_path: Path, sib_path: Path, step: int) -> None:
-        try:
-            rp_src = src_path.resolve(strict=False)
-            rp_sib = sib_path.resolve(strict=False)
-        except Exception:
+    def _record_compiled_sibling(src_path: Path, sib_path: Path, step: int, already_resolved: bool = False) -> None:
+        if already_resolved:
             rp_src = src_path
             rp_sib = sib_path
+        else:
+            try:
+                rp_src = src_path.resolve(strict=False)
+                rp_sib = sib_path.resolve(strict=False)
+            except Exception:
+                rp_src = src_path
+                rp_sib = sib_path
         if rp_sib == rp_src:
             return
         if rp_sib.suffix.lower() not in SUPPORTED_EXTS:
             return
-        try:
-            if not rp_sib.is_file():
-                return
-            if rp_src.is_file():
-                if rp_sib.stat().st_mtime < rp_src.stat().st_mtime - 60:
-                    return
-        except OSError:
+        st_sib = _cached_file_stat(rp_sib)
+        if st_sib is None:
             return
-        _record_file(rp_sib, 4, "output", step)
+        st_src = _cached_file_stat(rp_src)
+        if st_src is not None and st_sib.st_mtime < st_src.st_mtime - 60:
+            return
+        _record_file(rp_sib, 4, "output", step, already_resolved=True)
 
     def _add_candidate(
         raw_path: Any,
@@ -945,20 +983,33 @@ def _scan_conversation_docs(
         cleaned = _strip_uri_fragment(val)
         if not cleaned or cleaned.startswith(("http://", "https://", "sidecar://", "customization://")):
             return
-        p = _normalize_local_path(cleaned, base_dir=base_dir)
+        probe = cleaned.split("?", 1)[0]
+        raw_ext = os.path.splitext(probe)[1].lower()
+        allowed_sources = compiled_source_exts if compiled_source_exts is not None else COMPILED_SIBLING_SOURCES
+        want_self = raw_ext in SUPPORTED_EXTS
+        want_sib = bool(check_compiled_siblings and raw_ext in allowed_sources)
+        if not want_self and not want_sib:
+            return
+        nkey = (cleaned, base_dir is not None)
+        if nkey in norm_cache:
+            p = norm_cache[nkey]
+        else:
+            p = _normalize_local_path(cleaned, base_dir=base_dir)
+            norm_cache[nkey] = p
         if p is None:
             return
-        _record_file(p, priority, role_key, step)
-        allowed_sources = compiled_source_exts if compiled_source_exts is not None else COMPILED_SIBLING_SOURCES
-        if check_compiled_siblings and p.suffix.lower() in allowed_sources:
+        if want_self:
+            _record_file(p, priority, role_key, step, already_resolved=True)
+        if want_sib:
             for tgt_ext in COMPILED_SIBLING_TARGETS:
                 if tgt_ext not in SUPPORTED_EXTS:
                     continue
                 sib = p.with_suffix(tgt_ext)
-                _record_compiled_sibling(p, sib, step)
+                _record_compiled_sibling(p, sib, step, already_resolved=True)
                 if base_dir is not None and not Path(cleaned).is_absolute():
                     sib_ws = (base_dir / Path(cleaned)).with_suffix(tgt_ext)
-                    _record_compiled_sibling(p, sib_ws, step)
+                    if sib_ws != sib:
+                        _record_compiled_sibling(p, sib_ws, step)
 
     def _scan_dir_uploads(root: Path, depth: int) -> None:
         if depth > 2:
@@ -1086,14 +1137,13 @@ def _scan_conversation_docs(
     items: list[tuple[tuple[int, int, float], dict[str, Any]]] = []
     for rec in records.values():
         rp: Path = rec["path"]
-        try:
-            st = rp.stat()
-        except OSError:
+        st = _cached_file_stat(rp)
+        if st is None:
             continue
         rel = str(rp).replace("\\", "/")
-        if workspace is not None:
+        if ws_resolved is not None:
             try:
-                rel = str(rp.relative_to(workspace)).replace("\\", "/")
+                rel = str(rp.relative_to(ws_resolved)).replace("\\", "/")
             except ValueError:
                 pass
         rkey = str(rec["roleKey"])
@@ -1239,9 +1289,10 @@ def _resolve_matching_local_file(
             if hit[0] is not None:
                 return hit
 
-    # Fallback: scan at most 3 recent conversations
+    # Fallback: scan recent conversations (wider window when inline host read failed with size_hint < 0)
+    conv_limit = 10 if exp_size < 0 else 3
     conv_list = convs if isinstance(convs, list) else []
-    for c in conv_list[:3]:
+    for c in conv_list[:conv_limit]:
         cid = str(c.get("id") or "") if isinstance(c, dict) else ""
         if not cid:
             continue
@@ -1381,6 +1432,20 @@ def _with_pdf_doc(
                     pass
 
 
+def _partial_preview_meta(file_size: int, unit: str, shown: int = 0, total: int = 0) -> dict[str, Any]:
+    sz = max(0, int(file_size or 0))
+    return {
+        "partialPreview": True,
+        "partialPreviewInfo": {
+            "fileSize": sz,
+            "fileSizeText": _format_size(sz),
+            "unit": str(unit or "head"),
+            "shownCount": max(0, int(shown or 0)),
+            "totalCount": max(0, int(total or 0)),
+        },
+    }
+
+
 def _render_pdf_doc(
     doc: Any,
     meta: dict[str, Any],
@@ -1389,12 +1454,16 @@ def _render_pdf_doc(
     include_toc: bool = True,
     prefetch_extra: int = 0,
     lang: str = "en",
+    source_size: int | None = None,
 ) -> dict[str, Any]:
     clamped_zoom = max(0.5, min(3.0, float(zoom or 1.5)))
     page_count = doc.page_count
     if page_count <= 0:
         raise ValueError(_tr(lang, "PDF 文件不包含任何页面。", "This PDF file contains no pages."))
-    idx = max(0, min(page_count - 1, int(page or 1) - 1))
+    eff_size = int(source_size) if source_size is not None else int(meta.get("size") or 0)
+    is_partial = eff_size > LARGE_FILE_THRESHOLD_BYTES and page_count > LARGE_PDF_PREVIEW_PAGES
+    visible_page_count = LARGE_PDF_PREVIEW_PAGES if is_partial else page_count
+    idx = max(0, min(visible_page_count - 1, int(page or 1) - 1))
     pg = doc[idx]
     pymupdf = _get_pymupdf()
     mat = pymupdf.Matrix(clamped_zoom, clamped_zoom)
@@ -1403,13 +1472,13 @@ def _render_pdf_doc(
     text = pg.get_text("text") or ""
     page_sizes = [
         [round(float(doc[i].rect.width), 1), round(float(doc[i].rect.height), 1)]
-        for i in range(min(page_count, 500))
+        for i in range(min(visible_page_count, 500))
     ]
     payload: dict[str, Any] = {
         "kind": "pdf",
         **meta,
         "page": idx + 1,
-        "pageCount": page_count,
+        "pageCount": visible_page_count,
         "zoom": clamped_zoom,
         "width": pix.width,
         "height": pix.height,
@@ -1417,10 +1486,13 @@ def _render_pdf_doc(
         "pageText": text,
         "pageSizes": page_sizes,
     }
-    if prefetch_extra > 0 and page_count > 1:
+    if is_partial:
+        payload["totalPageCount"] = page_count
+        payload.update(_partial_preview_meta(eff_size, "pages", shown=visible_page_count, total=page_count))
+    if prefetch_extra > 0 and visible_page_count > 1:
         prefetch_pages: list[dict[str, Any]] = []
         used_bytes = primary_len
-        end_idx = min(page_count, idx + 1 + max(0, min(4, int(prefetch_extra))))
+        end_idx = min(visible_page_count, idx + 1 + max(0, min(4, int(prefetch_extra))))
         for p_idx in range(idx + 1, end_idx):
             if used_bytes >= MAX_PDF_PREFETCH_BYTES:
                 break
@@ -1441,7 +1513,7 @@ def _render_pdf_doc(
         payload["toc"] = [
             {"level": int(item[0]), "title": str(item[1]), "page": int(item[2])}
             for item in raw_toc[:120]
-            if len(item) >= 3
+            if len(item) >= 3 and 1 <= int(item[2]) <= visible_page_count
         ]
     return payload
 
@@ -1453,6 +1525,7 @@ def _render_pdf_page(
     include_toc: bool = True,
     prefetch_extra: int = 0,
     lang: str = "en",
+    source_size: int | None = None,
 ) -> dict[str, Any]:
     meta = _file_meta(p)
     return _with_pdf_doc(
@@ -1467,6 +1540,7 @@ def _render_pdf_page(
             include_toc=include_toc,
             prefetch_extra=prefetch_extra,
             lang=lang,
+            source_size=source_size,
         ),
     )
 
@@ -1480,6 +1554,7 @@ def _render_pdf_bytes(
     blob_key: str = "",
     prefetch_extra: int = 0,
     lang: str = "en",
+    source_size: int | None = None,
 ) -> dict[str, Any]:
     return _with_pdf_doc(
         None,
@@ -1493,21 +1568,23 @@ def _render_pdf_bytes(
             include_toc=include_toc,
             prefetch_extra=prefetch_extra,
             lang=lang,
+            source_size=source_size,
         ),
     )
 
 
-def _search_pdf_doc(doc: Any, query: str, max_hits: int = 120) -> dict[str, Any]:
+def _search_pdf_doc(doc: Any, query: str, max_hits: int = 120, max_pages: int = 0) -> dict[str, Any]:
     q = str(query or "").strip()
     if not q:
         return {"ok": True, "query": "", "totalMatches": 0, "matchedPages": 0, "truncated": False, "hits": []}
     q_low = q.lower()
     cap = max(1, min(300, int(max_hits or 120)))
+    page_limit = min(doc.page_count, int(max_pages)) if (max_pages and int(max_pages) > 0) else doc.page_count
     hits: list[dict[str, Any]] = []
     total_matches = 0
     matched_pages = 0
     truncated = False
-    for idx in range(doc.page_count):
+    for idx in range(page_limit):
         txt = doc[idx].get_text("text") or ""
         t_low = txt.lower()
         pos = t_low.find(q_low)
@@ -1694,15 +1771,19 @@ def _extract_pptx_notes_fast(src_path: Path | None, raw_bytes: bytes | None) -> 
 
 def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> dict[str, Any]:
     total_img_bytes = 0
+    eff_size = int(meta.get("size") or len(raw))
+    html_limit = LARGE_DOCX_HTML_LEN if eff_size > LARGE_FILE_THRESHOLD_BYTES else MAX_DOCX_HTML_LEN
 
     def _convert_image(image: Any) -> dict[str, str]:
         nonlocal total_img_bytes
+        if total_img_bytes >= html_limit // 2:
+            return {"alt": _tr(lang, "[预览图片配额已满，其余图片已略过]", "[Preview image budget reached; remaining images omitted]")}
         with image.open() as img_stream:
             img_raw = img_stream.read()
         ctype = getattr(image, "content_type", "") or "image/png"
         if not ctype.startswith("image/"):
             return {"alt": _tr(lang, "[不支持的内嵌对象]", "[Unsupported embedded object]")}
-        if len(img_raw) > MAX_SINGLE_IMAGE_BYTES or total_img_bytes + len(img_raw) > MAX_DOCX_HTML_LEN // 2:
+        if len(img_raw) > MAX_SINGLE_IMAGE_BYTES or total_img_bytes + len(img_raw) > html_limit // 2:
             return {"alt": _tr(lang, f"[图片过大已略过: {_format_size(len(img_raw))}]", f"[Large image omitted: {_format_size(len(img_raw))}]")}
         total_img_bytes += len(img_raw)
         encoded = base64.b64encode(img_raw).decode("ascii")
@@ -1712,8 +1793,8 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
     result = mammoth.convert_to_html(io.BytesIO(raw), convert_image=mammoth.images.img_element(_convert_image))
     html = result.value or ""
     truncated = False
-    if len(html) > MAX_DOCX_HTML_LEN:
-        html = html[:MAX_DOCX_HTML_LEN]
+    if len(html) > html_limit:
+        html = html[:html_limit]
         truncated = True
 
     para_count = 0
@@ -1741,7 +1822,7 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
             pass
 
     warnings = [str(m.message) for m in (result.messages or [])[:10]]
-    return {
+    out: dict[str, Any] = {
         "kind": "docx",
         **meta,
         "html": html,
@@ -1751,6 +1832,9 @@ def _render_docx_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
         "tableCount": table_count,
         "warnings": warnings,
     }
+    if truncated or eff_size > LARGE_FILE_THRESHOLD_BYTES:
+        out.update(_partial_preview_meta(eff_size, "head"))
+    return out
 
 
 def _render_docx(p: Path, lang: str = "en") -> dict[str, Any]:
@@ -1833,11 +1917,15 @@ def _stream_filter_rows(
     query: str = "",
     column_filters: dict[str, Any] | str | None = None,
     lang: str = "en",
+    scan_limit: int = MAX_SPREADSHEET_SCAN_ROWS,
 ) -> dict[str, Any]:
     clean_query = str(query or "").strip()
     q_low = clean_query.lower()
     clean_filters = _normalize_column_filters(column_filters)
     start = max(0, int(row_offset or 0))
+    eff_size = int(meta.get("size") or 0)
+    is_large_sheet = eff_size > LARGE_FILE_THRESHOLD_BYTES
+    eff_limit = min(int(scan_limit or MAX_SPREADSHEET_SCAN_ROWS), LARGE_SHEET_PREVIEW_ROWS) if is_large_sheet else int(scan_limit or MAX_SPREADSHEET_SCAN_ROWS)
 
     first_row: list[str] = []
     resolved_filters: list[tuple[int, str]] = []
@@ -1853,7 +1941,7 @@ def _stream_filter_rows(
     tail_buf: deque[tuple[int, list[str]]] = deque(maxlen=CSV_PAGE_ROWS)
 
     for idx, raw_row in enumerate(row_iter):
-        if idx >= MAX_SPREADSHEET_SCAN_ROWS:
+        if idx >= eff_limit:
             scan_truncated = True
             break
         vals = ["" if v is None else str(v) for v in raw_row[:MAX_SHEET_COLS]]
@@ -1907,7 +1995,7 @@ def _stream_filter_rows(
     else:
         empty_hint = ""
 
-    return {
+    out: dict[str, Any] = {
         "kind": "spreadsheet",
         **meta,
         "sheets": sheets,
@@ -1925,6 +2013,9 @@ def _stream_filter_rows(
         "emptyHint": empty_hint,
         "scanTruncated": scan_truncated,
     }
+    if is_large_sheet or (eff_limit < MAX_SPREADSHEET_SCAN_ROWS and scan_truncated):
+        out.update(_partial_preview_meta(eff_size, "rows", shown=min(total_rows, eff_limit)))
+    return out
 
 
 def _detect_text_encoding(sample: bytes) -> str:
@@ -2111,21 +2202,21 @@ def _render_text_markup_bytes(
     max_chars: int,
     lang: str = "en",
 ) -> dict[str, Any]:
-    if len(raw) > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"文本文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"Text file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
-    text = _decode_text_bytes(raw)
-    return {
+    orig_size = len(raw)
+    is_large_head = orig_size > MAX_TEXT_FILE_BYTES
+    head_raw = raw[:LARGE_TEXT_HEAD_BYTES] if is_large_head else raw
+    text = _decode_text_bytes(head_raw)
+    truncated = is_large_head or len(text) > max_chars
+    out: dict[str, Any] = {
         "kind": kind,
         **meta,
         "source": text[:max_chars],
-        "truncated": len(text) > max_chars,
+        "truncated": truncated,
         "lineCount": text.count("\n") + (1 if text else 0),
     }
+    if is_large_head:
+        out.update(_partial_preview_meta(max(orig_size, int(meta.get("size") or 0)), "head"))
+    return out
 
 
 def _render_text_markup_file(
@@ -2134,15 +2225,22 @@ def _render_text_markup_file(
     max_chars: int,
     lang: str = "en",
 ) -> dict[str, Any]:
-    st_size = p.stat().st_size
+    meta = _file_meta(p)
+    st_size = int(meta.get("size") or 0)
     if st_size > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"文本文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"Text file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
-    return _render_text_markup_bytes(p.read_bytes(), _file_meta(p), kind=kind, max_chars=max_chars, lang=lang)
+        with p.open("rb") as fb:
+            head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
+        text = _decode_text_bytes(head_raw)
+        out: dict[str, Any] = {
+            "kind": kind,
+            **meta,
+            "source": text[:max_chars],
+            "truncated": True,
+            "lineCount": text.count("\n") + (1 if text else 0),
+        }
+        out.update(_partial_preview_meta(st_size, "head"))
+        return out
+    return _render_text_markup_bytes(p.read_bytes(), meta, kind=kind, max_chars=max_chars, lang=lang)
 
 
 def _ensure_cache_dir() -> Path:
@@ -3090,7 +3188,14 @@ def _render_converted_office(
             lang=lang,
         )
     else:
-        payload = _render_pdf_page(conv_path, page=page, zoom=zoom, include_toc=True, lang=lang)
+        payload = _render_pdf_page(
+            conv_path,
+            page=page,
+            zoom=zoom,
+            include_toc=True,
+            lang=lang,
+            source_size=int(meta.get("size") or 0),
+        )
     payload.update({
         "name": meta.get("name") or payload.get("name"),
         "path": meta.get("path") or "",
@@ -3188,8 +3293,9 @@ def _render_office_layout_or_fast(
     lang: str = "en",
 ) -> dict[str, Any]:
     pref = str(prefer_mode or "").strip().lower()
+    eff_size = int(meta.get("size") or (len(raw_bytes) if raw_bytes is not None else 0))
     cached_pdf, cached_via = _lookup_cached_office_file(src_path, raw_bytes, ext, "pdf")
-    can_conv = _can_convert_office_ext(ext)
+    can_conv = _can_convert_office_ext(ext) and eff_size <= MAX_COM_CONVERT_BYTES
 
     def _attach_pdf_extras(payload: dict[str, Any], conv_path: Path, via_name: str) -> dict[str, Any]:
         payload.update({
@@ -3237,6 +3343,7 @@ def _render_office_layout_or_fast(
             include_toc=True,
             prefetch_extra=prefetch_extra,
             lang=lang,
+            source_size=eff_size,
         )
         return _attach_pdf_extras(payload, conv_path, via)
 
@@ -3249,6 +3356,7 @@ def _render_office_layout_or_fast(
             include_toc=True,
             prefetch_extra=prefetch_extra,
             lang=lang,
+            source_size=eff_size,
         )
         return _attach_pdf_extras(payload, cached_pdf, cached_via)
 
@@ -3326,28 +3434,25 @@ def _render_latex_bytes(
     meta: dict[str, Any],
     lang: str = "en",
 ) -> dict[str, Any]:
-    if len(raw) > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"LaTeX 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"LaTeX file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
-    text = _decode_text_bytes(raw)
+    orig_size = len(raw)
+    is_large_head = orig_size > MAX_TEXT_FILE_BYTES
+    head_raw = raw[:LARGE_TEXT_HEAD_BYTES] if is_large_head else raw
+    text = _decode_text_bytes(head_raw)
     outline, math_count = _extract_latex_outline(text)
     comp_info = _find_latex_compilers()
-    digest = _sha256_bytes(raw)[:16]
     cached_pdf = ""
-    for comp in comp_info.get("compilers") or []:
-        cand = CACHE_DIR / f"tex_{digest}_{comp['name']}.pdf"
-        if cand.is_file() and cand.stat().st_size > 0:
-            cached_pdf = str(cand).replace("\\", "/")
-            break
-    return {
+    if not is_large_head:
+        digest = _sha256_bytes(raw)[:16]
+        for comp in comp_info.get("compilers") or []:
+            cand = CACHE_DIR / f"tex_{digest}_{comp['name']}.pdf"
+            if cand.is_file() and cand.stat().st_size > 0:
+                cached_pdf = str(cand).replace("\\", "/")
+                break
+    out: dict[str, Any] = {
         "kind": "latex",
         **meta,
         "source": text[:MAX_LATEX_SOURCE_CHARS],
-        "truncated": len(text) > MAX_LATEX_SOURCE_CHARS,
+        "truncated": is_large_head or len(text) > MAX_LATEX_SOURCE_CHARS,
         "lineCount": text.count("\n") + (1 if text else 0),
         "outline": outline,
         "outlineCount": len(outline),
@@ -3360,18 +3465,41 @@ def _render_latex_bytes(
         "hasCompiledPdf": bool(cached_pdf),
         "compiledPdfPath": cached_pdf,
     }
+    if is_large_head:
+        out.update(_partial_preview_meta(max(orig_size, int(meta.get("size") or 0)), "head"))
+    return out
 
 
 def _render_latex_file(p: Path, lang: str = "en") -> dict[str, Any]:
-    if p.stat().st_size > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"LaTeX 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"LaTeX file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
+    meta = _file_meta(p)
+    st_size = int(meta.get("size") or 0)
+    if st_size > MAX_TEXT_FILE_BYTES:
+        with p.open("rb") as fb:
+            head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
+        text = _decode_text_bytes(head_raw)
+        outline, math_count = _extract_latex_outline(text)
+        comp_info = _find_latex_compilers()
+        out: dict[str, Any] = {
+            "kind": "latex",
+            **meta,
+            "source": text[:MAX_LATEX_SOURCE_CHARS],
+            "truncated": True,
+            "lineCount": text.count("\n") + (1 if text else 0),
+            "outline": outline,
+            "outlineCount": len(outline),
+            "mathCount": math_count,
+            "latexCompiler": {
+                "available": bool(comp_info.get("available")),
+                "preferred": str(comp_info.get("preferred") or ""),
+                "names": [c["name"] for c in (comp_info.get("compilers") or [])],
+            },
+            "hasCompiledPdf": False,
+            "compiledPdfPath": "",
+        }
+        out.update(_partial_preview_meta(st_size, "head"))
+        return out
     raw = p.read_bytes()
-    out = _render_latex_bytes(raw, _file_meta(p), lang=lang)
+    out = _render_latex_bytes(raw, meta, lang=lang)
     try:
         digest = _file_digest16_cached(p)
         comp_info = _find_latex_compilers()
@@ -3545,13 +3673,22 @@ def _json_stats(obj: Any, max_nodes: int = 200_000) -> dict[str, Any]:
 
 
 def _render_json_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> dict[str, Any]:
-    if len(raw) > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"JSON 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"JSON file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
+    orig_size = len(raw)
+    if orig_size > MAX_TEXT_FILE_BYTES:
+        text = _decode_text_bytes(raw[:LARGE_TEXT_HEAD_BYTES])
+        out: dict[str, Any] = {
+            "kind": "json",
+            **meta,
+            "valid": False,
+            "parseError": "",
+            "source": text[:MAX_JSON_SOURCE_CHARS],
+            "pretty": "",
+            "truncated": True,
+            "lineCount": text.count("\n") + (1 if text else 0),
+            "stats": {"rootType": "large", "topCount": 0, "nodeCount": 0, "maxDepth": 0, "truncated": True},
+        }
+        out.update(_partial_preview_meta(max(orig_size, int(meta.get("size") or 0)), "head"))
+        return out
     text = _decode_text_bytes(raw)
     line_count = text.count("\n") + (1 if text else 0)
     try:
@@ -3589,14 +3726,26 @@ def _render_json_bytes(raw: bytes, meta: dict[str, Any], lang: str = "en") -> di
 
 
 def _render_json_file(p: Path, lang: str = "en") -> dict[str, Any]:
-    if p.stat().st_size > MAX_TEXT_FILE_BYTES:
-        limit_mb = MAX_TEXT_FILE_BYTES // (1024 * 1024)
-        raise ValueError(_tr(
-            lang,
-            f"JSON 文件超过 {limit_mb} MB 预览上限，请点击「系统打开」查看。",
-            f"JSON file exceeds {limit_mb} MB preview limit. Please use \"Open in OS\" to view it.",
-        ))
-    return _render_json_bytes(p.read_bytes(), _file_meta(p), lang=lang)
+    meta = _file_meta(p)
+    st_size = int(meta.get("size") or 0)
+    if st_size > MAX_TEXT_FILE_BYTES:
+        with p.open("rb") as fb:
+            head_raw = fb.read(LARGE_TEXT_HEAD_BYTES)
+        text = _decode_text_bytes(head_raw)
+        out: dict[str, Any] = {
+            "kind": "json",
+            **meta,
+            "valid": False,
+            "parseError": "",
+            "source": text[:MAX_JSON_SOURCE_CHARS],
+            "pretty": "",
+            "truncated": True,
+            "lineCount": text.count("\n") + (1 if text else 0),
+            "stats": {"rootType": "large", "topCount": 0, "nodeCount": 0, "maxDepth": 0, "truncated": True},
+        }
+        out.update(_partial_preview_meta(st_size, "head"))
+        return out
+    return _render_json_bytes(p.read_bytes(), meta, lang=lang)
 
 
 def _stream_jsonl_lines(
@@ -3605,10 +3754,14 @@ def _stream_jsonl_lines(
     row_offset: int = 0,
     query: str = "",
     lang: str = "en",
+    scan_limit: int = MAX_JSONL_SCAN_LINES,
 ) -> dict[str, Any]:
     clean_query = str(query or "").strip()
     q_low = clean_query.lower()
     start = max(0, int(row_offset or 0))
+    eff_size = int(meta.get("size") or 0)
+    is_large_jsonl = eff_size > LARGE_FILE_THRESHOLD_BYTES
+    eff_limit = min(int(scan_limit or MAX_JSONL_SCAN_LINES), LARGE_JSONL_PREVIEW_LINES) if is_large_jsonl else int(scan_limit or MAX_JSONL_SCAN_LINES)
 
     total_lines = 0
     filtered_lines = 0
@@ -3619,7 +3772,7 @@ def _stream_jsonl_lines(
     tail_buf: deque[tuple[int, str]] = deque(maxlen=JSONL_PAGE_ROWS)
 
     for idx, raw_line in enumerate(line_iter):
-        if idx >= MAX_JSONL_SCAN_LINES:
+        if idx >= eff_limit:
             scan_truncated = True
             break
         line = str(raw_line).rstrip("\r\n")
@@ -3716,7 +3869,7 @@ def _stream_jsonl_lines(
                 f"No matching records (out of {total_lines} non-empty lines)",
             )
 
-    return {
+    out: dict[str, Any] = {
         "kind": "jsonl",
         **meta,
         "records": page_records,
@@ -3731,6 +3884,9 @@ def _stream_jsonl_lines(
         "emptyHint": empty_hint,
         "scanTruncated": scan_truncated,
     }
+    if is_large_jsonl or (eff_limit < MAX_JSONL_SCAN_LINES and scan_truncated):
+        out.update(_partial_preview_meta(eff_size, "lines", shown=min(total_lines, eff_limit)))
+    return out
 
 
 def _read_jsonl_bytes(
@@ -3770,7 +3926,13 @@ def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
         pass
     slides_out: list[dict[str, Any]] = []
     total_img_bytes = 0
+    eff_size = int(meta.get("size") or len(raw))
+    total_slides = len(prs.slides)
+    is_partial = eff_size > LARGE_FILE_THRESHOLD_BYTES and total_slides > LARGE_PPTX_PREVIEW_SLIDES
+    slide_cap = LARGE_PPTX_PREVIEW_SLIDES if is_partial else total_slides
     for idx, slide in enumerate(prs.slides, start=1):
+        if idx > slide_cap:
+            break
         title = ""
         texts: list[str] = []
         tables: list[list[list[str]]] = []
@@ -3793,6 +3955,8 @@ def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
                 if tbl_data:
                     tables.append(tbl_data)
             if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                if total_img_bytes >= MAX_PPTX_TOTAL_IMAGE_BYTES:
+                    continue
                 try:
                     img = shape.image
                     blob = img.blob
@@ -3819,13 +3983,17 @@ def _render_pptx_bytes(raw: bytes, meta: dict[str, Any]) -> dict[str, Any]:
                 "notes": notes,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "kind": "pptx",
         **meta,
         "slideCount": len(slides_out),
         "slideAspect": slide_aspect,
         "slides": slides_out,
     }
+    if is_partial:
+        out["totalSlideCount"] = total_slides
+        out.update(_partial_preview_meta(eff_size, "slides", shown=len(slides_out), total=total_slides))
+    return out
 
 
 def _render_pptx(p: Path) -> dict[str, Any]:
@@ -3845,22 +4013,60 @@ def _render_image_bytes(raw: bytes, meta: dict[str, Any], ext: str, lang: str = 
             max_dim = max(rect.width, rect.height, 1.0)
             scale = min(1.0, 2600.0 / max_dim)
             pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
-            return {
+            img_url, _ = _pixmap_to_data_url(pix)
+            out: dict[str, Any] = {
                 "kind": "image",
                 **meta,
-                "mimeType": "image/png",
-                "imageDataUrl": f"data:image/png;base64,{b64}",
+                "mimeType": "image/jpeg" if img_url.startswith("data:image/jpeg") else "image/png",
+                "imageDataUrl": img_url,
                 "width": pix.width,
                 "height": pix.height,
                 "renderedVia": "pymupdf",
                 "isSvg": False,
             }
+            if st_size > LARGE_FILE_THRESHOLD_BYTES:
+                out.update(_partial_preview_meta(st_size, "image"))
+            return out
 
     if low_ext == ".svg":
         if st_size > MAX_PREVIEW_SVG_BYTES:
-            limit_mb = MAX_PREVIEW_SVG_BYTES // (1024 * 1024)
-            raise ValueError(_tr(lang, f"SVG 文件超过 {limit_mb} MB 限制，请使用系统默认程序打开。", f"SVG file exceeds {limit_mb} MB limit. Please open it with the system default app."))
+            if st_size <= 30 * 1024 * 1024:
+                try:
+                    pymupdf = _get_pymupdf()
+                    with pymupdf.open(stream=raw, filetype="svg") as doc:
+                        if doc.page_count > 0:
+                            pg = doc[0]
+                            rect = pg.rect
+                            max_dim = max(rect.width, rect.height, 1.0)
+                            scale = min(1.0, 2600.0 / max_dim)
+                            pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                            img_url, _ = _pixmap_to_data_url(pix)
+                            out = {
+                                "kind": "image",
+                                **meta,
+                                "mimeType": "image/jpeg" if img_url.startswith("data:image/jpeg") else "image/png",
+                                "imageDataUrl": img_url,
+                                "width": pix.width,
+                                "height": pix.height,
+                                "renderedVia": "pymupdf",
+                                "isSvg": False,
+                            }
+                            out.update(_partial_preview_meta(st_size, "image"))
+                            return out
+                except Exception:
+                    pass
+            text = raw[:MAX_SVG_SOURCE_CHARS].decode("utf-8", errors="replace")
+            out = {
+                "kind": "image",
+                **meta,
+                "mimeType": "image/svg+xml",
+                "imageDataUrl": "",
+                "svgSource": text,
+                "svgTruncated": True,
+                "isSvg": True,
+            }
+            out.update(_partial_preview_meta(st_size, "image"))
+            return out
         b64 = base64.b64encode(raw).decode("ascii")
         text = raw.decode("utf-8", errors="replace")
         return {
@@ -3885,7 +4091,49 @@ def _render_image_bytes(raw: bytes, meta: dict[str, Any], ext: str, lang: str = 
 
 
 def _render_image(p: Path, lang: str = "en") -> dict[str, Any]:
-    return _render_image_bytes(p.read_bytes(), _file_meta(p), p.suffix.lower(), lang=lang)
+    meta = _file_meta(p)
+    st_size = int(meta.get("size") or 0)
+    low_ext = p.suffix.lower()
+    if low_ext == ".svg" and st_size > 30 * 1024 * 1024:
+        with p.open("rb") as f:
+            head_raw = f.read(MAX_SVG_SOURCE_CHARS)
+        text = head_raw.decode("utf-8", errors="replace")
+        out: dict[str, Any] = {
+            "kind": "image",
+            **meta,
+            "mimeType": "image/svg+xml",
+            "imageDataUrl": "",
+            "svgSource": text,
+            "svgTruncated": True,
+            "isSvg": True,
+        }
+        out.update(_partial_preview_meta(st_size, "image"))
+        return out
+    if low_ext in {".tiff", ".tif"} or (low_ext != ".svg" and st_size > MAX_PREVIEW_IMAGE_BYTES):
+        pymupdf = _get_pymupdf()
+        with pymupdf.open(str(p)) as doc:
+            if doc.page_count <= 0:
+                raise ValueError(_tr(lang, "图片文件不包含可渲染页面。", "This image file contains no renderable pages."))
+            pg = doc[0]
+            rect = pg.rect
+            max_dim = max(rect.width, rect.height, 1.0)
+            scale = min(1.0, 2600.0 / max_dim)
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            img_url, _ = _pixmap_to_data_url(pix)
+            out = {
+                "kind": "image",
+                **meta,
+                "mimeType": "image/jpeg" if img_url.startswith("data:image/jpeg") else "image/png",
+                "imageDataUrl": img_url,
+                "width": pix.width,
+                "height": pix.height,
+                "renderedVia": "pymupdf",
+                "isSvg": False,
+            }
+            if st_size > LARGE_FILE_THRESHOLD_BYTES:
+                out.update(_partial_preview_meta(st_size, "image"))
+            return out
+    return _render_image_bytes(p.read_bytes(), meta, low_ext, lang=lang)
 
 
 def _ext_to_kind(ext: str) -> str:
@@ -4688,9 +4936,36 @@ def app_resolve_local_file(
     size: int = -1,
     head_b64: str = "",
     workspace: str = "",
+    resource_uri: str = "",
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang()
     try:
+        if resource_uri:
+            uri_raw = str(resource_uri).strip()
+            direct_cand: Path | None = None
+            if uri_raw.lower().startswith("file://"):
+                direct_cand = _normalize_local_path(uri_raw)
+            else:
+                parsed = urlparse(uri_raw)
+                decoded = unquote(parsed.path or "")
+                if len(decoded) >= 3 and decoded[0] == "/" and decoded[2] == ":":
+                    decoded = decoded[1:]
+                if decoded:
+                    cand_p = _normalize_local_path(decoded)
+                    if cand_p is not None and cand_p.is_file():
+                        direct_cand = cand_p
+            if direct_cand is not None and direct_cand.is_file():
+                _record_recent(file_path=direct_cand)
+                return _ok_result(
+                    f"resolved {name}",
+                    {
+                        "ok": True,
+                        "path": str(direct_cand).replace("\\", "/"),
+                        "mtime": _file_meta(direct_cand)["mtime"],
+                        "conversationId": "",
+                        "docs": None,
+                    },
+                )
         clean_name = Path(str(name or "")).name.lower()
         miss_key = (clean_name, int(size if size is not None else -1))
         now = time.time()
@@ -4755,6 +5030,7 @@ def app_get_pdf_batch(
     zoom: float = 1.5,
     blob_key: str = "",
     lang: str = "",
+    max_pages: int = 0,
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
     try:
@@ -4793,8 +5069,20 @@ def app_get_pdf_batch(
 
         def _render_batch(doc: Any) -> int:
             total_pg = doc.page_count
-            start_idx = max(0, min(max(0, total_pg - 1), int(start_page or 1) - 1))
-            end_idx = min(total_pg, start_idx + batch_count)
+            effective_total = total_pg
+            if max_pages and int(max_pages) > 0:
+                effective_total = min(effective_total, int(max_pages))
+            try:
+                src_size = len(raw_bytes) if raw_bytes is not None else (src_path.stat().st_size if src_path is not None else 0)
+            except OSError:
+                src_size = 0
+            if src_size > LARGE_FILE_THRESHOLD_BYTES and total_pg > LARGE_PDF_PREVIEW_PAGES:
+                effective_total = min(effective_total, LARGE_PDF_PREVIEW_PAGES)
+            req_start = max(1, int(start_page or 1))
+            if req_start > effective_total:
+                return effective_total
+            start_idx = max(0, req_start - 1)
+            end_idx = min(effective_total, start_idx + batch_count)
             mat = pymupdf.Matrix(clamped_zoom, clamped_zoom)
             for idx in range(start_idx, end_idx):
                 pg = doc[idx]
@@ -4808,7 +5096,7 @@ def app_get_pdf_batch(
                         "imageDataUrl": img_url,
                     }
                 )
-            return total_pg
+            return effective_total
 
         total = _with_pdf_doc(src_path, raw_bytes, eff_blob_key, _render_batch)
         return _ok_result(
@@ -4996,6 +5284,7 @@ def app_search_pdf(
     query: str = "",
     max_hits: int = 120,
     lang: str = "",
+    max_pages: int = 0,
 ) -> types.CallToolResult:
     eff_lang = _resolve_lang(lang)
     try:
@@ -5020,7 +5309,20 @@ def app_search_pdf(
                 return _err_result(_tr(eff_lang, "全文搜索仅适用于 PDF 文件。", "Full-text search is only supported for PDF files."))
             src_path = p
 
-        res = _with_pdf_doc(src_path, raw_bytes, eff_blob_key, lambda doc: _search_pdf_doc(doc, query, max_hits=max_hits))
+        try:
+            src_size = len(raw_bytes) if raw_bytes is not None else (src_path.stat().st_size if src_path is not None else 0)
+        except OSError:
+            src_size = 0
+
+        def _search_capped(doc: Any) -> dict[str, Any]:
+            eff_max = doc.page_count
+            if max_pages and int(max_pages) > 0:
+                eff_max = min(eff_max, int(max_pages))
+            if src_size > LARGE_FILE_THRESHOLD_BYTES and doc.page_count > LARGE_PDF_PREVIEW_PAGES:
+                eff_max = min(eff_max, LARGE_PDF_PREVIEW_PAGES)
+            return _search_pdf_doc(doc, query, max_hits=max_hits, max_pages=eff_max)
+
+        res = _with_pdf_doc(src_path, raw_bytes, eff_blob_key, _search_capped)
         return _ok_result(f"matched {res.get('matchedPages', 0)} pages", res)
     except Exception as exc:
         return _err_result(_tr(eff_lang, f"搜索 PDF 失败：{exc}", f"Failed to search PDF: {exc}"))
